@@ -1,0 +1,371 @@
+//! Movies and shows to request through Seerr: discovery, search, and one title's page.
+
+use std::sync::Arc;
+
+use egui::{Align2, Color32, CursorIcon, Rect, ScrollArea, Sense, Ui, pos2, vec2};
+use egui_phosphor::regular as icon;
+
+use super::browse::SearchBox;
+use super::theme::{self, Weight, font, icon_font};
+use super::widgets::{
+    CARD_TEXT, CardShape, PAGE_MARGIN, cover_image, error_notice, gradient, notice, pill, primary_button,
+    row, section_title, text_block,
+};
+use super::{Action, Cx};
+use crate::api::Item;
+use crate::seerr::{Availability, Kind, Seerr, Title};
+use crate::tasks::Load;
+
+const COLUMN_GAP: f32 = 18.0;
+
+type List = Load<Vec<Title>>;
+
+fn availability_color(state: Availability) -> Color32 {
+    match state {
+        Availability::Available => Color32::from_rgb(52, 168, 104),
+        Availability::Partial => Color32::from_rgb(44, 134, 160),
+        Availability::Pending => Color32::from_rgb(176, 122, 24),
+        Availability::Processing => theme::accent_deep(),
+        Availability::Blocked | Availability::Missing => Color32::from_rgb(140, 60, 66),
+    }
+}
+
+/// A clickable poster of something from Seerr, marked with whether it is there already.
+fn title_card(ui: &mut Ui, cx: &mut Cx, title: &Title, width: f32) {
+    let art_h = width / CardShape::Poster.aspect();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, art_h + CARD_TEXT), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title.name()));
+    let art = Rect::from_min_size(rect.min, vec2(width, art_h));
+    let glyph = if title.media_type == Kind::Tv { icon::TELEVISION } else { icon::FILM_SLATE };
+    cover_image(ui, cx, art, title.poster().as_ref(), 10, glyph);
+    if response.hovered() || response.has_focus() {
+        let stroke = egui::Stroke::new(2.0, theme::accent());
+        ui.painter().rect_stroke(art, 10, stroke, egui::StrokeKind::Inside);
+    }
+    let state = title.availability();
+    if let Some(label) = state.label() {
+        let galley = ui.painter().layout_no_wrap(label.to_owned(), font(11.0, Weight::SemiBold), Color32::WHITE);
+        let tag = Rect::from_min_size(art.min + vec2(8.0, 8.0), galley.size() + vec2(14.0, 8.0));
+        ui.painter().rect_filled(tag, 6.0, availability_color(state));
+        ui.painter().galley(tag.min + vec2(7.0, 4.0), galley, Color32::WHITE);
+    }
+    let y = art.max.y + 9.0;
+    let used = text_block(ui, pos2(rect.min.x, y), width, 1, font(13.5, Weight::Medium), theme::TEXT, title.name()).y;
+    let at = pos2(rect.min.x, y + used + 2.0);
+    text_block(ui, at, width, 1, font(12.0, Weight::Regular), theme::MUTED, &kind_and_year(title));
+    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        cx.actions.push(Action::OpenTitle(Box::new(title.clone())));
+    }
+}
+
+fn kind_and_year(title: &Title) -> String {
+    let kind = if title.media_type == Kind::Tv { "Show" } else { "Movie" };
+    title.year().map_or(kind.into(), |y| format!("{kind}  ·  {y}"))
+}
+
+pub fn title_row(ui: &mut Ui, cx: &mut Cx, heading: &str, titles: &[Title]) {
+    if titles.is_empty() {
+        return;
+    }
+    let width = CardShape::Poster.row_width(cx.settings.look.card_size);
+    row(ui, heading, |ui| {
+        for t in titles {
+            ui.push_id((t.id, t.media_type == Kind::Tv), |ui| title_card(ui, cx, t, width));
+        }
+    });
+}
+
+#[derive(Default)]
+pub struct Requests {
+    search: SearchBox,
+    results: List,
+    mine: List,
+    trending: List,
+    movies: List,
+    shows: List,
+}
+
+impl Requests {
+    /// Fetches everything again the next time the page is drawn, for new requests.
+    pub fn reload(&mut self) {
+        let search = std::mem::take(&mut self.search);
+        *self = Self { search, ..Default::default() };
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let Some(seerr) = cx.seerr.value.clone() else {
+            match &cx.seerr.error {
+                Some(e) => {
+                    if error_notice(ui, &format!("{e}. The address is in Settings > Seerr.")) {
+                        cx.actions.push(Action::ConnectSeerr);
+                    }
+                }
+                None if cx.seerr.is_loading() => notice(ui, icon::PLUGS, "Connecting to Seerr…", ""),
+                None => notice(ui, icon::PLUGS, "Seerr isn't connected", "Press Connect in Settings > Seerr."),
+            }
+            return;
+        };
+        for load in [&mut self.results, &mut self.mine, &mut self.trending, &mut self.movies, &mut self.shows] {
+            load.poll();
+        }
+        let ctx = ui.ctx().clone();
+        let start = |load: &mut List, job: fn(&Seerr) -> Result<Vec<Title>, String>| {
+            if load.is_idle() {
+                let s = seerr.clone();
+                load.reload(&ctx, move || job(&s));
+            }
+        };
+        start(&mut self.mine, Seerr::my_requests);
+        start(&mut self.trending, Seerr::trending);
+        start(&mut self.movies, |s| s.popular(Kind::Movie));
+        start(&mut self.shows, |s| s.popular(Kind::Tv));
+
+        if self.search.ui(ui, "Find a movie or show to request") {
+            self.results = Load::default();
+        }
+        let term = self.search.term().to_owned();
+        if !term.is_empty() && self.results.is_idle() {
+            let s = seerr.clone();
+            let term = term.clone();
+            self.results.reload(&ctx, move || s.search(&term));
+        }
+
+        let scroll = ScrollArea::vertical().auto_shrink(false);
+        if !term.is_empty() {
+            scroll.id_salt("found").show(ui, |ui| {
+                ui.add_space(14.0);
+                self.results(ui, cx);
+            });
+            return;
+        }
+        if let (None, Some(e)) = (&self.trending.value, self.trending.error.clone()) {
+            if error_notice(ui, &e) {
+                self.reload();
+            }
+            return;
+        }
+        scroll.id_salt("discover").show(ui, |ui| {
+            for (heading, load) in [
+                ("Your requests", &self.mine),
+                ("Trending", &self.trending),
+                ("Popular movies", &self.movies),
+                ("Popular shows", &self.shows),
+            ] {
+                title_row(ui, cx, heading, load.value.as_deref().unwrap_or(&[]));
+            }
+            if self.trending.is_loading() {
+                ui.vertical_centered(|ui| ui.spinner());
+            }
+            ui.add_space(32.0);
+        });
+    }
+
+    fn results(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        if let (None, Some(e)) = (&self.results.value, self.results.error.clone()) {
+            if error_notice(ui, &e) {
+                self.results = Load::default();
+            }
+            return;
+        }
+        let Some(found) = &self.results.value else {
+            ui.vertical_centered(|ui| ui.spinner());
+            return;
+        };
+        if found.is_empty() {
+            notice(ui, icon::MAGNIFYING_GLASS, "No matches", "Try a different spelling or a shorter word.");
+        }
+        let width = CardShape::Poster.row_width(cx.settings.look.card_size);
+        let room = ui.available_width() - 2.0 * PAGE_MARGIN;
+        let columns = ((room + COLUMN_GAP) / (width + COLUMN_GAP)).floor().max(1.0) as usize;
+        for line in found.chunks(columns) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(PAGE_MARGIN);
+                for t in line {
+                    ui.push_id((t.id, t.media_type == Kind::Tv), |ui| title_card(ui, cx, t, width));
+                    ui.add_space(COLUMN_GAP);
+                }
+            });
+        }
+        ui.add_space(32.0);
+    }
+}
+
+/// The page of a title that may not be in the library.
+pub struct TitlePage {
+    title: Title,
+    full: Load<Title>,
+    sending: Load<()>,
+    /// The ticked seasons. All that can be requested, until the user changes it.
+    seasons: Option<Vec<i64>>,
+}
+
+impl TitlePage {
+    pub fn new(title: Title) -> Self {
+        Self { title, full: Load::default(), sending: Load::default(), seasons: None }
+    }
+
+    fn load(&mut self, ctx: &egui::Context, seerr: &Arc<Seerr>) {
+        let (s, kind, id) = (seerr.clone(), self.title.media_type, self.title.id);
+        self.full.reload(ctx, move || s.details(kind, id));
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let Some(seerr) = cx.seerr.value.clone() else { return };
+        if self.full.is_idle() {
+            self.load(ui.ctx(), &seerr);
+        }
+        if self.full.poll()
+            && let Some(full) = &self.full.value
+        {
+            self.title = full.clone();
+        }
+        if self.sending.poll() && self.sending.value.is_some() {
+            // Nothing is ticked now, so that a second click doesn't request the rest.
+            self.seasons = Some(vec![]);
+            self.load(ui.ctx(), &seerr);
+            cx.actions.push(Action::Requested);
+        }
+        ScrollArea::vertical().id_salt("title").auto_shrink(false).show(ui, |ui| {
+            let top = ui.cursor().min;
+            let width = ui.available_width();
+            let art = Rect::from_min_size(top, vec2(width, (width * 0.42).clamp(300.0, 560.0)));
+            if let Some(backdrop) = self.title.backdrop() {
+                cover_image(ui, cx, art, Some(&backdrop), 0, "");
+                let clear = Color32::TRANSPARENT;
+                let (dark, dim) = (theme::bg().gamma_multiply(0.92), theme::bg().gamma_multiply(0.3));
+                gradient(ui, art, [dark, dim, dark, dim]);
+                let low = art.with_min_y(art.max.y - art.height() * 0.75);
+                gradient(ui, low, [clear, clear, theme::bg(), theme::bg()]);
+            }
+            ui.add_space(if self.title.backdrop().is_some() { art.height() * 0.32 } else { 70.0 });
+            ui.horizontal_top(|ui| {
+                ui.add_space(PAGE_MARGIN);
+                if width > 760.0 {
+                    let (poster, _) = ui.allocate_exact_size(vec2(220.0, 330.0), Sense::hover());
+                    cover_image(ui, cx, poster, self.title.poster().as_ref(), 12, icon::FILM_SLATE);
+                    ui.add_space(18.0);
+                }
+                ui.vertical(|ui| {
+                    ui.set_max_width((ui.available_width() - PAGE_MARGIN).min(820.0));
+                    self.facts(ui, cx, &seerr);
+                });
+            });
+            ui.add_space(36.0);
+        });
+    }
+
+    fn facts(&mut self, ui: &mut Ui, cx: &mut Cx, seerr: &Arc<Seerr>) {
+        let title = self.title.clone();
+        ui.label(egui::RichText::new(title.name()).font(font(34.0, Weight::Bold)));
+        let mut facts = vec![kind_and_year(&title)];
+        facts.extend(title.runtime.filter(|m| *m > 0).map(|m| format!("{m} min")));
+        facts.extend(title.vote_average.filter(|v| *v > 0.0).map(|v| format!("★ {v:.1}")));
+        facts.extend(title.genres.iter().take(3).map(|g| g.name.clone()));
+        ui.label(egui::RichText::new(facts.join("  ·  ")).font(font(14.0, Weight::Medium)).color(theme::MUTED));
+        ui.add_space(4.0);
+
+        ui.horizontal(|ui| {
+            ui.set_min_height(44.0);
+            self.request_button(ui, seerr);
+            if let Some(id) = title.library_id()
+                && ui.add(egui::Button::new("Open in library").corner_radius(10).min_size(vec2(0.0, 44.0))).clicked()
+            {
+                let kind = if title.media_type == Kind::Tv { "Series" } else { "Movie" };
+                let (id, name) = (id.to_owned(), title.name().to_owned());
+                cx.actions.push(Action::Open(Item { id, name, kind: kind.into(), ..Default::default() }));
+            }
+        });
+        for error in [&self.full.error, &self.sending.error].into_iter().flatten() {
+            ui.colored_label(theme::DANGER, error);
+        }
+        if let Some(text) = title.overview.as_ref().filter(|t| !t.is_empty()) {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(text).font(font(14.5, Weight::Regular)).line_height(Some(22.0)));
+        }
+        if title.media_type == Kind::Tv && !title.seasons.is_empty() {
+            ui.add_space(12.0);
+            section_title(ui, "Seasons");
+            self.season_list(ui);
+        }
+    }
+
+    /// The seasons that will be requested. Specials only if ticked, as on Seerr itself.
+    fn chosen(&self) -> Vec<i64> {
+        let open = self.title.open_seasons();
+        match &self.seasons {
+            Some(picked) => open.into_iter().filter(|n| picked.contains(n)).collect(),
+            None => open.into_iter().filter(|n| *n != 0).collect(),
+        }
+    }
+
+    fn request_button(&mut self, ui: &mut Ui, seerr: &Arc<Seerr>) {
+        // Lists don't say which seasons are missing.
+        if self.full.is_loading() || self.sending.is_loading() {
+            ui.add(egui::Spinner::new().size(28.0));
+            return;
+        }
+        let show = self.title.media_type == Kind::Tv;
+        let state = self.title.availability();
+        let chosen = if show { self.chosen() } else { vec![] };
+        let possible = if show { !self.title.open_seasons().is_empty() } else { state == Availability::Missing };
+        if !possible || state == Availability::Blocked {
+            pill(ui, state.label().unwrap_or("Not released yet"));
+            return;
+        }
+        let label = match chosen.len() {
+            _ if !show => "Request".to_owned(),
+            0 => "Choose a season".to_owned(),
+            1 => "Request 1 season".to_owned(),
+            n => format!("Request {n} seasons"),
+        };
+        let ready = !show || !chosen.is_empty();
+        let clicked = ui.add_enabled_ui(ready, |ui| primary_button(ui, icon::PLUS, &label).clicked()).inner;
+        if clicked {
+            let (s, kind, id) = (seerr.clone(), self.title.media_type, self.title.id);
+            self.sending = Load::start(ui.ctx(), move || s.request(kind, id, &chosen));
+        }
+    }
+
+    fn season_list(&mut self, ui: &mut Ui) {
+        let mut chosen = self.chosen();
+        let before = chosen.clone();
+        for s in self.title.seasons.iter().filter(|s| s.episode_count > 0) {
+            let state = self.title.season_availability(s.season_number);
+            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width().min(560.0), 44.0), Sense::click());
+            let open = state == Availability::Missing;
+            let on = chosen.contains(&s.season_number);
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, open, on, &s.name));
+            let lit = open && (response.hovered() || response.has_focus());
+            ui.painter().rect_filled(rect, 10.0, if lit { theme::surface_hover() } else { theme::surface() });
+            let y = rect.center().y;
+            let (glyph, color) = match (open, on) {
+                (true, true) => (icon::CHECK_SQUARE, theme::accent()),
+                (true, false) => (icon::SQUARE, theme::MUTED),
+                (false, _) => (icon::CHECK, theme::MUTED),
+            };
+            let at = pos2(rect.min.x + 24.0, y);
+            ui.painter().text(at, Align2::CENTER_CENTER, glyph, icon_font(20.0, open && on), color);
+            let at = pos2(rect.min.x + 46.0, y);
+            ui.painter().text(at, Align2::LEFT_CENTER, &s.name, font(14.0, Weight::Medium), theme::TEXT);
+            let episodes = if s.episode_count == 1 { "1 episode".into() } else { format!("{} episodes", s.episode_count) };
+            let detail = state.label().map_or(episodes, str::to_owned);
+            let at = pos2(rect.max.x - 16.0, y);
+            ui.painter().text(at, Align2::RIGHT_CENTER, detail, font(13.0, Weight::Regular), theme::MUTED);
+            if open && response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                if on {
+                    chosen.retain(|n| *n != s.season_number);
+                } else {
+                    chosen.push(s.season_number);
+                }
+            }
+        }
+        if chosen != before {
+            self.seasons = Some(chosen);
+        }
+    }
+}
+

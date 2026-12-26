@@ -15,6 +15,9 @@ use serde_json::{Value, json};
 use crate::APP_NAME;
 
 pub const TICKS_PER_SECOND: f64 = 10_000_000.0;
+/// Pictures from The Movie Database, for titles that aren't on the server.
+pub const POSTER: &str = "tmdb-poster";
+pub const WIDE: &str = "tmdb-wide";
 const ITEM_FIELDS: &str = "PrimaryImageAspectRatio,Overview,Genres,ChildCount";
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -545,12 +548,12 @@ impl Client {
     }
 
     pub fn get_bytes(&self, url: &str) -> Result<Vec<u8>> {
-        let resp = self
-            .agent
-            .get(url)
-            .header("Authorization", self.auth_header())
-            .call()
-            .map_err(describe)?;
+        let mut request = self.agent.get(url);
+        // Only the server itself may see the sign-in.
+        if url.strip_prefix(&self.base).is_some_and(|rest| rest.starts_with('/')) {
+            request = request.header("Authorization", self.auth_header());
+        }
+        let resp = request.call().map_err(describe)?;
         let mut out = Vec::new();
         resp.into_body()
             .into_reader()
@@ -622,6 +625,40 @@ impl Client {
             &[("userId", &self.user_id), ("limit", "20"), ("mediaTypes", "Video"), ("fields", ITEM_FIELDS)],
         )?;
         Ok(list.items)
+    }
+
+    /// Unwatched movies and shows, the best fit for this user first.
+    pub fn suggestions(&self) -> Result<Vec<Item>> {
+        let common = [("userId", self.user_id.as_str()), ("recursive", "true"), ("sortOrder", "Descending")];
+        let mut query = common.to_vec();
+        query.extend([
+            ("isPlayed", "true"),
+            ("includeItemTypes", "Movie,Episode"),
+            ("sortBy", "DatePlayed"),
+            ("limit", "40"),
+            ("fields", "Genres"),
+        ]);
+        let watched = self.get::<ItemList>("/Items", &query)?.items;
+        let mut query = common.to_vec();
+        query.extend([
+            ("isPlayed", "false"),
+            ("includeItemTypes", "Movie,Series"),
+            ("sortBy", "Random"),
+            ("imageTypes", "Backdrop"),
+            ("limit", "60"),
+            ("fields", ITEM_FIELDS),
+        ]);
+        Ok(rank_suggestions(self.get::<ItemList>("/Items", &query)?.items, &watched))
+    }
+
+    /// The same suggestions, without those the user has started since.
+    pub fn still_unwatched(&self, items: &[Item]) -> Result<Vec<Item>> {
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        let query = [("userId", self.user_id.as_str()), ("ids", &ids.join(",")), ("fields", ITEM_FIELDS)];
+        let mut found = self.get::<ItemList>("/Items", &query)?.items;
+        found.retain(|i| !i.user_data.played && i.progress().is_none());
+        found.sort_by_key(|i| ids.iter().position(|id| *id == i.id));
+        Ok(found)
     }
 
     pub fn next_up(&self, series: Option<&str>) -> Result<Vec<Item>> {
@@ -802,6 +839,11 @@ impl Client {
     }
 
     pub fn image_url(&self, img: &ImageRef, width: u32) -> String {
+        if matches!(img.kind, POSTER | WIDE) {
+            let sizes: &[u32] = if img.kind == POSTER { &[185, 342, 500, 780] } else { &[780, 1280] };
+            let size = sizes.iter().find(|s| **s >= width).map_or("original".into(), |s| format!("w{s}"));
+            return format!("https://image.tmdb.org/t/p/{size}{}", img.tag);
+        }
         let width = width.to_string();
         self.url(
             &format!("/Items/{}/Images/{}", img.item, img.kind),
@@ -918,6 +960,20 @@ fn device_profile(max_bitrate: i64) -> Value {
     })
 }
 
+/// Orders by rating plus how often the genres were watched lately, and keeps the top.
+fn rank_suggestions(mut items: Vec<Item>, watched: &[Item]) -> Vec<Item> {
+    let liked = |genre: &String| watched.iter().filter(|w| w.genres.contains(genre)).count() as f64;
+    let score = |item: &Item| {
+        let best = item.genres.iter().map(liked).fold(0.0, f64::max);
+        // Unrated titles count as slightly below average.
+        item.community_rating.unwrap_or(5.5) + 3.0 * best / watched.len().max(1) as f64
+    };
+    items.retain(|i| !i.user_data.played && i.progress().is_none());
+    items.sort_by(|a, b| score(b).total_cmp(&score(a)));
+    items.truncate(12);
+    items
+}
+
 fn address_candidates(input: &str) -> Vec<String> {
     let input = input.trim().trim_end_matches('/');
     if input.is_empty() {
@@ -995,6 +1051,30 @@ pub fn discover() -> Vec<DiscoveredServer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggestions_prefer_genres_the_user_watches() {
+        let item = |name: &str, rating: f64, genre: &str| Item {
+            name: name.into(),
+            community_rating: Some(rating),
+            genres: vec![genre.into()],
+            ..Default::default()
+        };
+        let watched = [item("", 0.0, "Drama"), item("", 0.0, "Drama")];
+        let mut seen = item("Seen", 9.9, "Drama");
+        seen.user_data.played = true;
+        let ranked = rank_suggestions(vec![item("A", 7.5, "Horror"), seen, item("B", 6.5, "Drama")], &watched);
+        let names: Vec<_> = ranked.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["B", "A"]);
+    }
+
+    #[test]
+    fn pictures_from_elsewhere_have_their_own_address() {
+        let client = Client::new("http://server:8096", "d");
+        let image = ImageRef { item: String::new(), kind: POSTER, tag: "/a.jpg".into() };
+        assert_eq!(client.image_url(&image, 240), "https://image.tmdb.org/t/p/w342/a.jpg");
+        assert_eq!(client.image_url(&image, 960), "https://image.tmdb.org/t/p/original/a.jpg");
+    }
 
     #[test]
     fn candidates_prefer_the_likely_scheme() {

@@ -20,8 +20,8 @@ use crate::config::Settings;
 use crate::discord::Presence;
 use crate::mpv::{Ended, Mpv, State, Track, exe_dir};
 use crate::tasks::Load;
+use crate::ui::theme;
 
-const ACCENT: u32 = 0x9D7BFF;
 const PANEL: u32 = 0x14161D;
 const HIDE_AFTER: f64 = 2.8;
 const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -918,7 +918,7 @@ impl Player {
             if hover {
                 c.circle(center, d / 2.0, WHITE, if ptr.down { 0.26 } else { 0.16 });
             }
-            c.icon(center, d * 0.56, glyph, fill, if active { ACCENT } else { WHITE }, 0.95);
+            c.icon(center, d * 0.56, glyph, fill, if active { theme::accent_hex() } else { WHITE }, 0.95);
             let clicked = hover && ptr.clicked;
             handled.set(handled.get() | hover);
             clicked
@@ -1060,7 +1060,7 @@ impl Player {
         let radius = track.height() / 2.0;
         c.rect(track, radius, WHITE, 0.24);
         c.rect(filled(s.cache_time), radius, WHITE, 0.28);
-        c.rect(filled(shown), radius, ACCENT, 1.0);
+        c.rect(filled(shown), radius, theme::accent_hex(), 1.0);
         if let Some(cur) = &self.current {
             for ch in cur.item.chapters.iter().filter(|ch| ch.start_position_ticks > 0) {
                 let cx = bar.min.x + part(ticks_to_secs(ch.start_position_ticks));
@@ -1345,7 +1345,7 @@ impl Player {
                 }
             }
             if row.selected {
-                c.icon(pos2(r.min.x + 16.0 * k, r.center().y), 16.0 * k, icon::CHECK, false, ACCENT, 1.0);
+                c.icon(pos2(r.min.x + 16.0 * k, r.center().y), 16.0 * k, icon::CHECK, false, theme::accent_hex(), 1.0);
             }
             let detail_w = if row.detail.is_empty() { 0.0 } else { 62.0 * k };
             let label = ellipsize(&row.label, 14.0 * k, r.width() - 48.0 * k - detail_w);

@@ -1,7 +1,7 @@
 use egui::{ScrollArea, Ui};
 
 use super::theme::{self, Weight, font};
-use super::widgets::{PAGE_MARGIN, section_title};
+use super::widgets::{PAGE_MARGIN, section_title, switch};
 use super::{Action, Cx};
 use crate::discord::{Status, is_app_id};
 
@@ -57,6 +57,7 @@ pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str) {
                 });
             });
             section(ui, "Discord", |ui| discord(ui, cx));
+            section(ui, "Seerr", |ui| seerr(ui, cx));
             section(ui, "Scores", |ui| {
                 let detail = "Adds Rotten Tomatoes scores your server doesn't have. Free, optional.";
                 setting(ui, "OMDb key", detail, |ui| {
@@ -85,6 +86,45 @@ pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str) {
     }
 }
 
+fn seerr(ui: &mut Ui, cx: &mut Cx) {
+    let margin = egui::Margin::symmetric(12, 9);
+    let mut changed = false;
+    let mut enter = false;
+    let mut field = |ui: &mut Ui, edit: egui::TextEdit| {
+        let response = ui.add(edit.margin(margin).desired_width(300.0));
+        changed |= response.changed();
+        enter |= response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    };
+    setting(ui, "Server address", "For requesting movies and shows.", |ui| {
+        field(ui, egui::TextEdit::singleline(&mut cx.settings.seerr_address).hint_text("Such as 192.168.1.10:5055"));
+    });
+    setting(ui, "API key", "In Seerr, under Settings > General.", |ui| {
+        field(ui, egui::TextEdit::singleline(&mut cx.settings.seerr_key).password(true));
+    });
+    let filled = cx.settings.has_seerr();
+    ui.horizontal(|ui| {
+        let connect = ui.add_enabled(filled && !cx.seerr.is_loading(), egui::Button::new("Connect")).clicked();
+        if changed {
+            cx.actions.push(Action::ForgetSeerr);
+        } else if filled && (connect || enter) {
+            cx.actions.push(Action::ConnectSeerr);
+        }
+        match (&cx.seerr.value, &cx.seerr.error) {
+            _ if cx.seerr.is_loading() => {
+                ui.spinner();
+            }
+            (Some(s), _) => {
+                ui.colored_label(theme::accent(), format!("Connected to Seerr {}", s.version));
+            }
+            (None, Some(e)) => {
+                ui.colored_label(theme::DANGER, e);
+            }
+            (None, None) => {}
+        }
+    });
+    ui.add_space(4.0);
+}
+
 fn discord(ui: &mut Ui, cx: &mut Cx) {
     toggle(
         ui,
@@ -109,7 +149,7 @@ fn discord(ui: &mut Ui, cx: &mut Cx) {
             "Create an application named Tidefin on the page below, then paste its Application ID here.".to_owned(),
         ),
         _ if !is_app_id(id) => (theme::WARN, "That ID isn't complete.".to_owned()),
-        Status::Connected => (theme::ACCENT, "Connected to Discord".to_owned()),
+        Status::Connected => (theme::accent(), "Connected to Discord".to_owned()),
         Status::Rejected(why) => (theme::DANGER, format!("Discord didn't accept this ID: {why}")),
         Status::Off | Status::Searching => (theme::MUTED, "Looking for the Discord app…".to_owned()),
     };
@@ -120,13 +160,13 @@ fn discord(ui: &mut Ui, cx: &mut Cx) {
 
 fn section(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
     section_title(ui, title);
-    egui::Frame::new().fill(theme::SURFACE).corner_radius(12).inner_margin(egui::Margin::symmetric(20, 12)).show(
+    egui::Frame::new().fill(theme::surface()).corner_radius(12).inner_margin(egui::Margin::symmetric(20, 12)).show(
         ui,
         |ui| {
             ui.set_width(ui.available_width());
             // Buttons need to stand out from the panel, which has their usual colour.
-            ui.visuals_mut().widgets.inactive.weak_bg_fill = theme::SURFACE_HOVER;
-            ui.visuals_mut().widgets.hovered.weak_bg_fill = theme::LINE;
+            ui.visuals_mut().widgets.inactive.weak_bg_fill = theme::surface_hover();
+            ui.visuals_mut().widgets.hovered.weak_bg_fill = theme::line();
             content(ui);
         },
     );
@@ -151,25 +191,6 @@ fn setting(ui: &mut Ui, title: &str, detail: &str, control: impl FnOnce(&mut Ui)
 
 fn toggle(ui: &mut Ui, on: &mut bool, title: &str, detail: &str) {
     setting(ui, title, detail, |ui| {
-        let (rect, mut response) = ui.allocate_exact_size(egui::vec2(44.0, 24.0), egui::Sense::click());
-        if response.clicked() {
-            *on = !*on;
-            response.mark_changed();
-        }
-        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, *on, title));
-        let t = ui.ctx().animate_bool_responsive(response.id, *on);
-        let fill = theme::SURFACE_HOVER.lerp_to_gamma(theme::ACCENT_DEEP, t);
-        ui.painter().rect_filled(rect, 12.0, fill);
-        if response.has_focus() {
-            ui.painter().rect_stroke(
-                rect.expand(2.0),
-                14.0,
-                egui::Stroke::new(1.5, theme::ACCENT),
-                egui::StrokeKind::Outside,
-            );
-        }
-        let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
-        ui.painter().circle_filled(egui::pos2(x, rect.center().y), 9.0, egui::Color32::WHITE);
-        response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        switch(ui, on, title);
     });
 }

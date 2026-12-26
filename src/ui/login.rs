@@ -103,14 +103,14 @@ impl Login {
 
         let area = ui.max_rect();
         let glow = egui::Color32::from_rgb(38, 26, 78);
-        gradient(ui, area, [glow, theme::BG, theme::BG, theme::BG]);
+        gradient(ui, area, [glow, theme::bg(), theme::bg(), theme::bg()]);
         let height = if self.server.is_some() { 560.0 } else { 420.0 };
         ui.add_space(((area.height() - height) / 2.0).max(16.0));
         ui.vertical_centered(|ui| {
-            ui.label(RichText::new(icon::PLAY_CIRCLE).font(theme::icon_font(52.0, true)).color(theme::ACCENT));
+            ui.label(RichText::new(icon::PLAY_CIRCLE).font(theme::icon_font(52.0, true)).color(theme::accent()));
             ui.label(RichText::new(APP_NAME).font(font(30.0, Weight::Bold)));
             ui.add_space(10.0);
-            egui::Frame::new().fill(theme::SIDEBAR).corner_radius(16).inner_margin(28).show(ui, |ui| {
+            egui::Frame::new().fill(theme::sidebar()).corner_radius(16).inner_margin(28).show(ui, |ui| {
                 ui.set_width(360.0);
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     if self.server.is_some() { self.sign_in(ui) } else { self.pick_server(ui) }
@@ -208,7 +208,7 @@ impl Login {
             }
             Some(q) => {
                 let code = q.code.clone().unwrap_or_else(|| "······".into());
-                ui.label(RichText::new(code).font(font(32.0, Weight::Bold)).color(theme::ACCENT));
+                ui.label(RichText::new(code).font(font(32.0, Weight::Bold)).color(theme::accent()));
                 let text = "Enter this code in Jellyfin on a device where you're signed in, under your profile > Quick Connect.";
                 ui.label(RichText::new(text).color(theme::MUTED));
             }

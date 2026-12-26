@@ -6,9 +6,68 @@ use serde::{Deserialize, Serialize};
 
 use crate::APP_NAME;
 
+/// What the banner at the top of the home page shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Banner {
+    /// Something from the library that the user hasn't seen.
+    #[default]
+    Suggestion,
+    Continue,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CardSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Background {
+    #[default]
+    Midnight,
+    Black,
+    Graphite,
+    Ocean,
+}
+
+/// A row of the home page, by the id that `ui::browse` gives it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HomeRow {
+    pub id: String,
+    pub shown: bool,
+}
+
+/// How the app looks, set from the home page.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    pub banner: Banner,
+    /// In the user's order. Rows that aren't listed come after these.
+    pub rows: Vec<HomeRow>,
+    pub card_size: CardSize,
+    pub accent: [u8; 3],
+    pub background: Background,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            banner: Banner::default(),
+            rows: vec![],
+            card_size: CardSize::default(),
+            accent: [157, 123, 255],
+            background: Background::default(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub look: Look,
     pub hardware_decoding: bool,
     pub hdr_output: bool,
     pub audio_passthrough: bool,
@@ -20,15 +79,26 @@ pub struct Settings {
     pub volume: f64,
     pub subtitle_scale: f32,
     pub discord: bool,
+    pub seerr_address: String,
+    /// Gives full control over the Seerr server, so it is encrypted like the sign-in.
+    #[serde(with = "secret_text")]
+    pub seerr_key: String,
     /// The user's own key for omdbapi.com, which has Rotten Tomatoes scores.
     pub omdb_key: String,
     /// The user's own Discord application, which gives the status its name.
     pub discord_app_id: String,
 }
 
+impl Settings {
+    pub fn has_seerr(&self) -> bool {
+        !self.seerr_address.trim().is_empty() && !self.seerr_key.trim().is_empty()
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            look: Look::default(),
             hardware_decoding: true,
             hdr_output: true,
             audio_passthrough: false,
@@ -39,6 +109,8 @@ impl Default for Settings {
             subtitle_scale: 1.0,
             discord: false,
             discord_app_id: String::new(),
+            seerr_address: String::new(),
+            seerr_key: String::new(),
             omdb_key: String::new(),
         }
     }
@@ -139,6 +211,25 @@ fn from_hex(s: &str) -> Option<Vec<u8>> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
 }
 
+/// Saves a text encrypted for the current Windows user.
+mod secret_text {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::{from_hex, secret, to_hex};
+
+    pub fn serialize<S: Serializer>(text: &str, s: S) -> Result<S::Ok, S::Error> {
+        let secret = if text.is_empty() { vec![] } else { secret::protect(text.as_bytes()).unwrap_or_default() };
+        s.serialize_str(&to_hex(&secret))
+    }
+
+    /// Unreadable text, such as from another account, counts as not set.
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+        let hex = String::deserialize(d)?;
+        let plain = from_hex(&hex).filter(|b| !b.is_empty()).and_then(|b| secret::unprotect(&b));
+        Ok(plain.and_then(|b| String::from_utf8(b).ok()).unwrap_or_default())
+    }
+}
+
 #[cfg(windows)]
 mod secret {
     //! Windows Data Protection API: only this Windows account can decrypt.
@@ -198,6 +289,16 @@ mod secret {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_keep_keys_out_of_sight_and_accept_older_files() {
+        let settings = Settings { seerr_key: "abc123".into(), ..Default::default() };
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(!json.contains("abc123"));
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
+        let old: Settings = serde_json::from_str(r#"{"volume":40.0}"#).unwrap();
+        assert_eq!((old.volume, old.look, old.seerr_key), (40.0, Look::default(), String::new()));
+    }
 
     #[test]
     fn session_token_round_trips() {

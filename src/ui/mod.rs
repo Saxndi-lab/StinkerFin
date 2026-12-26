@@ -1,7 +1,9 @@
 pub mod browse;
 pub mod detail;
 pub mod login;
+pub mod look;
 pub mod person;
+pub mod requests;
 pub mod settings;
 pub mod theme;
 pub mod widgets;
@@ -12,6 +14,8 @@ use crate::api::{Client, Item, TrackChoice};
 use crate::config::Settings;
 use crate::discord::Status;
 use crate::images::Images;
+use crate::seerr::{Seerr, Title};
+use crate::tasks::Load;
 
 /// What a page asks the app to do. Pages never change app state themselves.
 #[allow(clippy::large_enum_variant)] // Made a few times per click, never stored.
@@ -22,6 +26,12 @@ pub enum Action {
     Play(Item, Option<f64>, TrackChoice),
     Favorite(String, bool),
     Played(String, bool),
+    /// A title from Seerr, which may not be in the library.
+    OpenTitle(Box<Title>),
+    /// Something was requested, so lists of requests are out of date.
+    Requested,
+    ConnectSeerr,
+    ForgetSeerr,
     SaveSettings,
     SignOut,
 }
@@ -32,5 +42,6 @@ pub struct Cx<'a> {
     pub images: &'a mut Images,
     pub settings: &'a mut Settings,
     pub discord: Status,
+    pub seerr: &'a Load<Arc<Seerr>>,
     pub actions: Vec<Action>,
 }

@@ -11,9 +11,11 @@ use super::widgets::{
     CARD_TEXT, CardShape, PAGE_MARGIN, card, card_row, cover_image, error_notice, gradient, icon_text, notice,
     placeholder_icon, primary_button, skeleton_row, text_block,
 };
-use super::{Action, Cx};
+use super::{Action, Cx, look, requests};
 use crate::api::{Client, Item, ItemList, LibraryQuery, SortBy};
+use crate::config::Banner;
 use crate::player::format_time;
+use crate::seerr::{Availability, Title};
 use crate::tasks::Load;
 
 // ---------------------------------------------------------------------- home
@@ -23,7 +25,14 @@ pub struct Home {
     resume: Load<Vec<Item>>,
     next_up: Load<Vec<Item>>,
     latest: Vec<(Item, Load<Vec<Item>>)>,
+    suggestions: Load<Vec<Item>>,
+    /// The suggestion on show. It stays when the list around it changes.
+    suggested: Option<String>,
+    unsaved: bool,
 }
+
+const RESUME: &str = "resume";
+const NEXT_UP: &str = "next-up";
 
 impl Home {
     pub fn load(&mut self, ctx: &egui::Context, client: &Arc<Client>, views: &[Item]) {
@@ -31,6 +40,12 @@ impl Home {
         self.resume.reload(ctx, move || c.resume());
         let c = client.clone();
         self.next_up.reload(ctx, move || c.next_up(None));
+        let (c, old) = (client.clone(), self.suggestions.value.clone().unwrap_or_default());
+        // Not a new list each time, because the banner would change after every action.
+        self.suggestions.reload(ctx, move || {
+            let left = if old.is_empty() { vec![] } else { c.still_unwatched(&old)? };
+            if left.is_empty() { c.suggestions() } else { Ok(left) }
+        });
         self.load_latest(ctx, client, views);
     }
 
@@ -48,6 +63,7 @@ impl Home {
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         self.resume.poll();
         self.next_up.poll();
+        self.suggestions.poll();
         for (_, l) in &mut self.latest {
             l.poll();
         }
@@ -59,49 +75,120 @@ impl Home {
             }
             return;
         }
-        ScrollArea::vertical().id_salt("home").auto_shrink(false).show(ui, |ui| {
+        let corner = ui.max_rect().right_top();
+        let mut rows =
+            vec![(RESUME.to_owned(), "Continue watching".to_owned()), (NEXT_UP.to_owned(), "Next up".to_owned())];
+        rows.extend(self.latest.iter().map(|(v, _)| (v.id.clone(), format!("New in {}", v.name))));
+
+        let page = ScrollArea::vertical().id_salt("home").auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
-            let empty = vec![];
-            let resume = self.resume.value.as_ref().unwrap_or(&empty);
-            let next = self.next_up.value.as_ref().unwrap_or(&empty);
-            let newest = self.latest.iter().filter_map(|(_, l)| l.value.as_ref()).flatten();
-            if let Some(item) = resume.iter().chain(next).chain(newest).find(|i| i.backdrop().is_some()) {
-                hero(ui, cx, item);
-            } else {
-                ui.add_space(20.0);
+            if !self.banner(ui, cx) {
+                // Room for the button in the corner.
+                ui.add_space(44.0);
             }
-            if self.resume.value.is_none() {
-                skeleton_row(ui, "Continue watching", CardShape::Landscape);
-            }
-            card_row(ui, cx, "Continue watching", resume, Some(CardShape::Landscape));
-            card_row(ui, cx, "Next up", next, Some(CardShape::Landscape));
-            for (view, items) in &self.latest {
-                let title = format!("New in {}", view.name);
-                match &items.value {
-                    Some(items) => card_row(ui, cx, &title, items, None),
-                    None if items.is_loading() => skeleton_row(ui, &title, CardShape::Poster),
-                    None => {}
-                }
+            let ids: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
+            for row in look::arrange(&cx.settings.look.rows, &ids).iter().filter(|r| r.shown) {
+                self.row(ui, cx, &row.id);
             }
             ui.add_space(32.0);
         });
+        self.customize(ui, cx, corner - vec2(0.0, page.state.clamped_offset().y), &rows);
+    }
+
+    fn row(&self, ui: &mut Ui, cx: &mut Cx, id: &str) {
+        let size = cx.settings.look.card_size;
+        let (title, load, shape) = match id {
+            RESUME => ("Continue watching".to_owned(), &self.resume, Some(CardShape::Landscape)),
+            NEXT_UP => ("Next up".to_owned(), &self.next_up, Some(CardShape::Landscape)),
+            _ => match self.latest.iter().find(|(v, _)| v.id == id) {
+                Some((view, load)) => (format!("New in {}", view.name), load, None),
+                None => return,
+            },
+        };
+        match &load.value {
+            Some(items) => card_row(ui, cx, &title, items, shape),
+            // Often empty, so a placeholder would only flash.
+            None if id == NEXT_UP => {}
+            None if load.is_loading() => skeleton_row(ui, &title, shape.unwrap_or(CardShape::Poster), size),
+            None => {}
+        }
+    }
+
+    /// Returns false when there is nothing to show at the top.
+    fn banner(&mut self, ui: &mut Ui, cx: &mut Cx) -> bool {
+        let ideas = self.suggestions.value.as_deref().unwrap_or(&[]);
+        match cx.settings.look.banner {
+            Banner::Off => return false,
+            Banner::Suggestion if !ideas.is_empty() => {
+                let shown = self.suggested.as_ref().and_then(|id| ideas.iter().position(|i| i.id == *id)).unwrap_or(0);
+                if hero(ui, cx, &ideas[shown], Some("Suggested for you")) {
+                    self.suggested = Some(ideas[(shown + 1) % ideas.len()].id.clone());
+                }
+                return true;
+            }
+            // Keeps the page from jumping once the suggestions arrive.
+            Banner::Suggestion if self.suggestions.is_loading() => {
+                ui.allocate_space(vec2(ui.available_width(), hero_height(ui)));
+                return true;
+            }
+            Banner::Suggestion | Banner::Continue => {}
+        }
+        let lists = [&self.resume, &self.next_up].into_iter().chain(self.latest.iter().map(|l| &l.1));
+        let mut items = lists.filter_map(|l| l.value.as_ref()).flatten();
+        match items.find(|i| i.backdrop().is_some()) {
+            Some(item) => {
+                hero(ui, cx, item, None);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn customize(&mut self, ui: &mut Ui, cx: &mut Cx, corner: egui::Pos2, rows: &[(String, String)]) {
+        let size = vec2(126.0, 38.0);
+        let at = egui::Rect::from_min_size(corner + vec2(-size.x - 24.0, 18.0), size);
+        let text = icon_text(icon::PALETTE, "Customize", 14.0, Weight::Medium);
+        let button = ui.put(at, egui::Button::new(text).fill(theme::surface()).corner_radius(19));
+        let look = &mut cx.settings.look;
+        let before = look.clone();
+        egui::Popup::menu(&button)
+            .align(egui::RectAlign::BOTTOM_END)
+            .frame(egui::Frame::popup(ui.style()).inner_margin(18))
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| look::panel(ui, look, rows));
+        self.unsaved |= *look != before;
+        // Picking a colour changes it many times a second.
+        if self.unsaved && !ui.input(|i| i.pointer.any_down()) {
+            self.unsaved = false;
+            cx.actions.push(Action::SaveSettings);
+        }
     }
 }
 
-fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item) {
-    let height = (ui.available_height() * 0.52).clamp(280.0, 520.0);
+fn hero_height(ui: &Ui) -> f32 {
+    (ui.available_height() * 0.52).clamp(280.0, 520.0)
+}
+
+/// A large picture with the title and buttons. With a `reason`, there is also a button
+/// for another one, and the result says whether it was pressed.
+fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, reason: Option<&str>) -> bool {
+    let height = hero_height(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
     cover_image(ui, cx, rect, item.backdrop().as_ref(), 0, placeholder_icon(item));
     let clear = egui::Color32::TRANSPARENT;
-    let shade = theme::BG.gamma_multiply(0.92);
+    let shade = theme::bg().gamma_multiply(0.92);
     gradient(ui, rect.with_max_x(rect.center().x + rect.width() * 0.25), [shade, clear, shade, clear]);
-    gradient(ui, rect.with_min_y(rect.max.y - height * 0.5), [clear, clear, theme::BG, theme::BG]);
+    gradient(ui, rect.with_min_y(rect.max.y - height * 0.5), [clear, clear, theme::bg(), theme::bg()]);
 
     let width = (rect.width() * 0.5).clamp(300.0, 620.0).min(rect.width() - 2.0 * PAGE_MARGIN);
     let x = rect.min.x + PAGE_MARGIN;
     let mut y = rect.max.y - 190.0;
     let title = item.card_title();
     let at = egui::pos2(x, y - 48.0);
+    if let Some(reason) = reason {
+        let above = egui::pos2(x, at.y - 22.0);
+        text_block(ui, above, width, 1, font(13.5, Weight::SemiBold), theme::accent(), reason);
+    }
     y = at.y + text_block(ui, at, width, 1, font(36.0, Weight::Bold), theme::TEXT, title).y + 6.0;
     let mut facts: Vec<String> = vec![];
     let subtitle = item.card_subtitle();
@@ -132,8 +219,12 @@ fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item) {
             if ui.add(more).clicked() {
                 cx.actions.push(Action::Open(item.clone()));
             }
-        });
-    });
+            let next = egui::Button::new(icon_text(icon::SHUFFLE, "Something else", 14.0, Weight::Medium));
+            reason.is_some() && ui.add(next.corner_radius(10).min_size(vec2(0.0, 44.0))).clicked()
+        })
+        .inner
+    })
+    .inner
 }
 
 // ------------------------------------------------------------------- library
@@ -291,7 +382,7 @@ impl Library {
             .and_then(|l| l.items.first())
             .map_or(CardShape::Poster, CardShape::for_item);
         let gap = 20.0;
-        let target = if shape == CardShape::Landscape { 270.0 } else { 164.0 };
+        let target = shape.row_width(cx.settings.look.card_size);
         let width = ui.available_width() - 2.0 * PAGE_MARGIN;
         let columns = ((width + gap) / (target + gap)).floor().max(2.0) as usize;
         let card_w = (width - gap * (columns - 1) as f32) / columns as f32;
@@ -327,7 +418,7 @@ impl Library {
                                     let (r, _) =
                                         ui.allocate_exact_size(vec2(card_w, row_h), egui::Sense::hover());
                                     let art = r.with_max_y(r.max.y - CARD_TEXT);
-                                    ui.painter().rect_filled(art, 10.0, theme::SURFACE);
+                                    ui.painter().rect_filled(art, 10.0, theme::surface());
                                 }
                             }
                             ui.add_space(gap);
@@ -346,34 +437,27 @@ impl Library {
 
 // -------------------------------------------------------------------- search
 
+/// A text field that reports what to look for after a short pause in typing.
 #[derive(Default)]
-pub struct Search {
+pub struct SearchBox {
     text: String,
     sent: String,
     edited_at: f64,
-    results: Load<Vec<Item>>,
     focused: bool,
 }
 
-impl Search {
-    pub fn refresh(&mut self, ctx: &egui::Context, client: &Arc<Client>) {
-        if !self.sent.is_empty() {
-            let (c, term) = (client.clone(), self.sent.clone());
-            self.results.reload(ctx, move || {
-                let mut found = c.search(&term)?;
-                found.extend(c.search_people(&term).unwrap_or_default());
-                Ok(found)
-            });
-        }
+impl SearchBox {
+    pub fn term(&self) -> &str {
+        &self.sent
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        self.results.poll();
+    /// Returns true when the term just changed.
+    pub fn ui(&mut self, ui: &mut Ui, hint: &str) -> bool {
         ui.add_space(24.0);
         ui.horizontal(|ui| {
             ui.add_space(PAGE_MARGIN);
             let edit = egui::TextEdit::singleline(&mut self.text)
-                .hint_text("Search movies, shows, people and music")
+                .hint_text(hint)
                 .font(font(17.0, Weight::Regular))
                 .margin(egui::Margin::symmetric(16, 12))
                 .desired_width((ui.available_width() - PAGE_MARGIN - 32.0).min(620.0));
@@ -386,22 +470,67 @@ impl Search {
                 self.edited_at = ui.input(|i| i.time);
             }
         });
-
-        // Wait for a short pause in typing before asking the server.
-        let term = self.text.trim().to_owned();
-        if term != self.sent {
-            let wait = 0.25 - (ui.input(|i| i.time) - self.edited_at);
-            if term.is_empty() {
-                self.sent.clear();
-                self.results = Load::default();
-            } else if wait <= 0.0 {
-                self.sent = term;
-                self.refresh(ui.ctx(), cx.client);
-            } else {
-                ui.ctx().request_repaint_after_secs(wait as f32);
-            }
+        let term = self.text.trim();
+        if term == self.sent {
+            return false;
         }
-        if self.sent.is_empty() {
+        let wait = 0.25 - (ui.input(|i| i.time) - self.edited_at);
+        if !term.is_empty() && wait > 0.0 {
+            ui.ctx().request_repaint_after_secs(wait as f32);
+            return false;
+        }
+        self.sent = term.to_owned();
+        true
+    }
+}
+
+#[derive(Default)]
+pub struct Search {
+    input: SearchBox,
+    results: Load<Vec<Item>>,
+    /// Matches from Seerr that aren't in the library.
+    missing: Load<Vec<Title>>,
+}
+
+impl Search {
+    pub fn refresh(&mut self, ctx: &egui::Context, client: &Arc<Client>) {
+        if !self.input.term().is_empty() {
+            let (c, term) = (client.clone(), self.input.term().to_owned());
+            self.results.reload(ctx, move || {
+                let mut found = c.search(&term)?;
+                found.extend(c.search_people(&term).unwrap_or_default());
+                Ok(found)
+            });
+        }
+    }
+
+    /// Looks for titles to request again, for new requests.
+    pub fn forget_missing(&mut self) {
+        self.missing = Load::default();
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        self.results.poll();
+        self.missing.poll();
+        if self.input.ui(ui, "Search movies, shows, people and music") {
+            self.missing = Load::default();
+            if self.input.term().is_empty() {
+                self.results = Load::default();
+            }
+            self.refresh(ui.ctx(), cx.client);
+        }
+        if let Some(seerr) = &cx.seerr.value
+            && self.missing.is_idle()
+            && !self.input.term().is_empty()
+        {
+            let (s, term) = (seerr.clone(), self.input.term().to_owned());
+            self.missing.reload(ui.ctx(), move || {
+                let mut found = s.search(&term)?;
+                found.retain(|t| t.availability() != Availability::Available);
+                Ok(found)
+            });
+        }
+        if self.input.term().is_empty() {
             return;
         }
         if let Some(e) = self.results.error.clone().filter(|_| !self.results.is_loading()) {
@@ -411,7 +540,8 @@ impl Search {
             return;
         }
         let Some(items) = &self.results.value else { return };
-        if items.is_empty() {
+        let missing = self.missing.value.as_deref().unwrap_or(&[]);
+        if items.is_empty() && missing.is_empty() && !self.missing.is_loading() {
             notice(ui, icon::MAGNIFYING_GLASS, "No matches", "Try a different spelling or a shorter word.");
             return;
         }
@@ -429,6 +559,7 @@ impl Search {
                     items.iter().filter(|i| kinds.contains(&i.kind.as_str())).cloned().collect();
                 card_row(ui, cx, title, &group, Some(shape));
             }
+            requests::title_row(ui, cx, "Not in your library yet", missing);
             ui.add_space(32.0);
         });
     }

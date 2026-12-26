@@ -147,9 +147,9 @@ impl Detail {
         if let Some(backdrop) = item.backdrop() {
             cover_image(ui, cx, art, Some(&backdrop), 0, "");
             let clear = Color32::TRANSPARENT;
-            let shade = theme::BG.gamma_multiply(0.85);
+            let shade = theme::bg().gamma_multiply(0.85);
             gradient(ui, art, [shade, clear, shade, clear]);
-            gradient(ui, art.with_min_y(art.max.y - art.height() * 0.75), [clear, clear, theme::BG, theme::BG]);
+            gradient(ui, art.with_min_y(art.max.y - art.height() * 0.75), [clear, clear, theme::bg(), theme::bg()]);
         }
 
         let shape = match CardShape::for_item(&item) {
@@ -170,7 +170,7 @@ impl Detail {
             ui.vertical(|ui| {
                 ui.set_max_width((ui.available_width() - PAGE_MARGIN).min(820.0));
                 if let (Some(series), "Episode") = (&item.series_name, item.kind.as_str()) {
-                    let link = egui::RichText::new(series).font(font(16.0, Weight::SemiBold)).color(theme::ACCENT);
+                    let link = egui::RichText::new(series).font(font(16.0, Weight::SemiBold)).color(theme::accent());
                     if ui.link(link).clicked()
                         && let Some(id) = &item.series_id
                     {
@@ -362,7 +362,7 @@ impl Detail {
                 for s in seasons {
                     let on = self.season.as_deref() == Some(&s.id);
                     let text = egui::RichText::new(&s.name).font(font(14.0, Weight::SemiBold));
-                    let fill = if on { theme::ACCENT_DEEP } else { theme::SURFACE };
+                    let fill = if on { theme::accent_deep() } else { theme::surface() };
                     if ui.add(egui::Button::new(text).fill(fill).corner_radius(18)).clicked() && !on {
                         chosen = Some(s.id.clone());
                     }
@@ -433,7 +433,7 @@ impl Detail {
                     cover_image(ui, cx, face, image.as_ref(), 50, icon::USER);
                     let active = response.hovered() || response.has_focus();
                     if active {
-                        ui.painter().circle_stroke(face.center(), 50.0, egui::Stroke::new(2.0, theme::ACCENT));
+                        ui.painter().circle_stroke(face.center(), 50.0, egui::Stroke::new(2.0, theme::accent()));
                     }
                     if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         cx.actions.push(Action::Open(Item {
@@ -481,7 +481,7 @@ fn list_row(ui: &mut Ui, id: &str, height: f32) -> (egui::Id, Rect, egui::Respon
     let id = ui.scope_id().with(id);
     let response = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     if response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, 12.0, theme::SURFACE);
+        ui.painter().rect_filled(rect, 12.0, theme::surface());
     }
     (id, rect, response)
 }
@@ -518,7 +518,7 @@ fn episode_row(ui: &mut Ui, cx: &mut Cx, e: &Item, choice: &TrackChoice) {
         .interact(tick, id.with("tick"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(if played { "Mark as unwatched" } else { "Mark as watched" });
-    let color = if played { theme::ACCENT } else { theme::LINE.lerp_to_gamma(theme::TEXT, toggle.hovered() as u8 as f32) };
+    let color = if played { theme::accent() } else { theme::line().lerp_to_gamma(theme::TEXT, toggle.hovered() as u8 as f32) };
     ui.painter().text(tick.center(), Align2::CENTER_CENTER, icon::CHECK_CIRCLE, icon_font(22.0, played), color);
     if toggle.clicked() {
         cx.actions.push(Action::Played(e.id.clone(), !played));
@@ -542,7 +542,7 @@ fn imdb_id(item: &Item) -> Option<&str> {
 
 /// A score with the name of the site it comes from.
 fn score_pill(ui: &mut Ui, site: &str, score: &str, color: Color32) -> egui::Response {
-    let frame = egui::Frame::new().fill(theme::SURFACE).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 5));
+    let frame = egui::Frame::new().fill(theme::surface()).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 5));
     let inner = frame.show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 7.0;
         let label = |text: &str, color| {

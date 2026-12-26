@@ -11,6 +11,7 @@ use egui_phosphor::regular as icon;
 use super::theme::{self, Weight, font, icon_font};
 use super::{Action, Cx};
 use crate::api::{ImageRef, Item};
+use crate::config::CardSize;
 
 pub const PAGE_MARGIN: f32 = 36.0;
 const RADIUS: u8 = 10;
@@ -41,12 +42,18 @@ impl CardShape {
         }
     }
 
-    fn row_width(self) -> f32 {
-        match self {
+    pub fn row_width(self, size: CardSize) -> f32 {
+        let scale = match size {
+            CardSize::Small => 0.78,
+            CardSize::Medium => 1.0,
+            CardSize::Large => 1.3,
+        };
+        let width: f32 = match self {
             CardShape::Poster => 158.0,
             CardShape::Landscape => 286.0,
             CardShape::Square => 168.0,
-        }
+        };
+        (width * scale).round()
     }
 }
 
@@ -82,10 +89,10 @@ pub fn cover_image(ui: &Ui, cx: &mut Cx, rect: Rect, image: Option<&ImageRef>, r
     let loaded = image.and_then(|i| cx.images.get(ui.ctx(), cx.client, i, rect.width() * ppp));
     let alpha = loaded.as_ref().map_or(0.0, |l| l.1);
     if alpha < 1.0 {
-        ui.painter().rect_filled(rect, CornerRadius::same(radius), theme::SURFACE);
+        ui.painter().rect_filled(rect, CornerRadius::same(radius), theme::surface());
         if image.is_none() {
             let size = (rect.height() * 0.28).min(48.0);
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(size, false), theme::LINE);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(size, false), theme::line());
         }
     }
     if let Some((tex, alpha)) = loaded {
@@ -150,13 +157,13 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, item: &Item, shape: CardShape, width: f32)
         ui.painter().rect_stroke(
             art,
             RADIUS,
-            Stroke::new(2.0, theme::ACCENT.gamma_multiply(hover)),
+            Stroke::new(2.0, theme::accent().gamma_multiply(hover)),
             StrokeKind::Inside,
         );
         if item.is_playable() {
             let hit = Rect::from_center_size(art.center(), Vec2::splat(52.0));
             let over = ui.rect_contains_pointer(hit);
-            let color = if over { theme::ACCENT } else { Color32::from_black_alpha(170) };
+            let color = if over { theme::accent() } else { Color32::from_black_alpha(170) };
             ui.painter().circle_filled(hit.center(), 26.0, color.gamma_multiply(hover));
             ui.painter().text(
                 hit.center(),
@@ -214,14 +221,14 @@ fn badges(ui: &Ui, item: &Item, art: Rect) {
     let corner = art.right_top() + vec2(-8.0, 8.0);
     if item.user_data.played {
         let c = corner + vec2(-11.0, 11.0);
-        ui.painter().circle_filled(c, 11.0, theme::ACCENT_DEEP);
+        ui.painter().circle_filled(c, 11.0, theme::accent_deep());
         ui.painter().text(c, Align2::CENTER_CENTER, icon::CHECK, icon_font(13.0, false), Color32::WHITE);
     } else if let Some(n) = item.user_data.unplayed_item_count.filter(|n| *n > 0) {
         let galley =
             ui.painter().layout_no_wrap(n.to_string(), font(11.5, Weight::SemiBold), Color32::WHITE);
         let size = vec2((galley.size().x + 14.0).max(22.0), 22.0);
         let r = Rect::from_min_size(corner - vec2(size.x, 0.0), size);
-        ui.painter().rect_filled(r, 11.0, theme::ACCENT_DEEP);
+        ui.painter().rect_filled(r, 11.0, theme::accent_deep());
         ui.painter().galley(r.center() - galley.size() / 2.0, galley, Color32::WHITE);
     }
 }
@@ -233,7 +240,7 @@ pub fn progress_bar(ui: &Ui, art: Rect, progress: f32) {
     );
     ui.painter().rect_filled(track, 2.0, Color32::from_black_alpha(170));
     let done = Rect::from_min_size(track.min, vec2(track.width() * progress, track.height()));
-    ui.painter().rect_filled(done, 2.0, theme::ACCENT);
+    ui.painter().rect_filled(done, 2.0, theme::accent());
 }
 
 /// An icon followed by text, for buttons and labels. The icon gets its own font,
@@ -295,9 +302,10 @@ pub fn card_row(ui: &mut Ui, cx: &mut Cx, title: &str, items: &[Item], shape: Op
         return;
     }
     let shape = shape.unwrap_or_else(|| CardShape::for_item(&items[0]));
+    let width = shape.row_width(cx.settings.look.card_size);
     row(ui, title, |ui| {
         for item in items {
-            ui.push_id(&item.id, |ui| card(ui, cx, item, shape, shape.row_width()));
+            ui.push_id(&item.id, |ui| card(ui, cx, item, shape, width));
         }
     });
 }
@@ -314,14 +322,15 @@ pub fn card_grid(ui: &mut Ui, cx: &mut Cx, title: &str, items: &[Item], shape: C
     });
     ui.add_space(4.0);
     let gap = 18.0;
+    let card_w = shape.row_width(cx.settings.look.card_size);
     let width = ui.available_width() - 2.0 * PAGE_MARGIN;
-    let columns = ((width + gap) / (shape.row_width() + gap)).floor().max(1.0) as usize;
+    let columns = ((width + gap) / (card_w + gap)).floor().max(1.0) as usize;
     for line in items.chunks(columns) {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(PAGE_MARGIN);
             for item in line {
-                ui.push_id(&item.id, |ui| card(ui, cx, item, shape, shape.row_width()));
+                ui.push_id(&item.id, |ui| card(ui, cx, item, shape, card_w));
                 ui.add_space(gap);
             }
         });
@@ -329,13 +338,13 @@ pub fn card_grid(ui: &mut Ui, cx: &mut Cx, title: &str, items: &[Item], shape: C
 }
 
 /// Grey shapes in place of a row that is still loading.
-pub fn skeleton_row(ui: &mut Ui, title: &str, shape: CardShape) {
+pub fn skeleton_row(ui: &mut Ui, title: &str, shape: CardShape, size: CardSize) {
     row(ui, title, |ui| {
         for _ in 0..8 {
-            let w = shape.row_width();
+            let w = shape.row_width(size);
             let (r, _) = ui.allocate_exact_size(vec2(w, w / shape.aspect() + CARD_TEXT), Sense::hover());
             let art = Rect::from_min_size(r.min, vec2(w, w / shape.aspect()));
-            ui.painter().rect_filled(art, RADIUS, theme::SURFACE);
+            ui.painter().rect_filled(art, RADIUS, theme::surface());
         }
     });
 }
@@ -348,11 +357,34 @@ pub fn icon_toggle(ui: &mut Ui, glyph: &str, label: &str, size: f32, on: bool) -
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.has_focus(), 0.1);
-    let bg = theme::SURFACE.lerp_to_gamma(theme::SURFACE_HOVER, hover);
+    let bg = theme::surface().lerp_to_gamma(theme::surface_hover(), hover);
     ui.painter().circle_filled(rect.center(), size / 2.0, bg);
-    let color = if on { theme::ACCENT } else { theme::TEXT };
+    let color = if on { theme::accent() } else { theme::TEXT };
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(size * 0.48, on), color);
     response.on_hover_text(label).on_hover_cursor(CursorIcon::PointingHand)
+}
+
+pub fn switch(ui: &mut Ui, on: &mut bool, title: &str) {
+    let (rect, mut response) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, *on, title));
+    let t = ui.ctx().animate_bool_responsive(response.id, *on);
+    let fill = theme::surface_hover().lerp_to_gamma(theme::accent_deep(), t);
+    ui.painter().rect_filled(rect, 12.0, fill);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            14.0,
+            egui::Stroke::new(1.5, theme::accent()),
+            egui::StrokeKind::Outside,
+        );
+    }
+    let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
+    ui.painter().circle_filled(pos2(x, rect.center().y), 9.0, Color32::WHITE);
+    response.on_hover_cursor(CursorIcon::PointingHand);
 }
 
 pub fn primary_button(ui: &mut Ui, glyph: &str, text: &str) -> Response {
@@ -360,13 +392,13 @@ pub fn primary_button(ui: &mut Ui, glyph: &str, text: &str) -> Response {
     for section in &mut text.sections {
         section.format.color = Color32::WHITE;
     }
-    ui.add(egui::Button::new(text).fill(theme::ACCENT_DEEP).corner_radius(10).min_size(vec2(0.0, 44.0)))
+    ui.add(egui::Button::new(text).fill(theme::accent_deep()).corner_radius(10).min_size(vec2(0.0, 44.0)))
         .on_hover_cursor(CursorIcon::PointingHand)
 }
 
 pub fn pill(ui: &mut Ui, text: &str) {
     egui::Frame::new()
-        .fill(theme::SURFACE)
+        .fill(theme::surface())
         .corner_radius(6)
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {

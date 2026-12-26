@@ -5,7 +5,7 @@ A fast, native [Jellyfin](https://jellyfin.org) client for Windows 11, written i
 - **Plays the original file.** Video goes through libmpv with FFmpeg, so HEVC, AV1, VP9, H.264, MPEG-2, VC-1, Dolby and DTS audio, and ASS, PGS and SRT subtitles play without the server converting them. If a file won't open, the app asks the server to convert it.
 - **Hardware decoding, HDR and Dolby Vision** through mpv's Direct3D 11 output.
 - **Light on resources.** The interface is drawn by the graphics card, only redraws when something changes, and lays out only what is on screen.
-- Continue watching, next up, resume, favorites, search, filters, seasons and episodes, collections, music albums, seek previews, chapters, audio and subtitle choice before playing, skip intro and credits, automatic next episode, Discord status, actor pages, IMDb and Rotten Tomatoes scores, Quick Connect, and server discovery.
+- Continue watching, next up, resume, favorites, search, filters, seasons and episodes, collections, music albums, seek previews, chapters, audio and subtitle choice before playing, skip intro and credits, automatic next episode, Discord status, requests through Seerr, a home page you can arrange and color, actor pages, IMDb and Rotten Tomatoes scores, Quick Connect, and server discovery.
 
 Not supported yet: live TV, photos, books, offline downloads, and SyncPlay.
 
@@ -22,6 +22,17 @@ Not supported yet: live TV, photos, books, offline downloads, and SyncPlay.
 | I | Playback details |
 | Esc | Close menu, leave full screen, stop |
 | Ctrl+F, F5 | Search, reload (while browsing) |
+
+## Home page
+
+"Customize" at the top right of the home page changes what is at the top (a suggestion, what you were watching, or nothing), which rows are shown and in what order, the poster size, and the app's colors. Suggestions are titles from your own library that you haven't watched, starting with the genres you watch most.
+
+## Requests with Seerr
+
+1. In Seerr, copy the API key from Settings > General.
+2. In Tidefin, enter the server address and that key in Settings > Seerr, and press Connect.
+
+"Requests" then appears in the sidebar, and searches also list titles that aren't in your library. Requests are made as the Seerr user linked to your Jellyfin account, so your limits and approvals apply. If there is no such user, they are made as the owner of the key. The key gives full control of Seerr. It is encrypted for your Windows account. Posters on these pages come from image.tmdb.org.
 
 ## Discord status
 
@@ -60,6 +71,7 @@ packaging/build.sh      # writes dist/Tidefin-Setup-<version>.exe
 | `src/player.rs` | Playback session, controls, progress reports |
 | `src/ass.rs` | Draws the controls as vector shapes inside mpv |
 | `src/discord.rs` | Discord status over the local pipe |
+| `src/seerr.rs` | Seerr HTTP client for requests |
 | `src/web.rs` | Scores and biographies from public websites |
 | `src/images.rs` | Artwork loading, disk cache, texture budget |
 | `src/app.rs`, `src/ui/` | Navigation and pages |
@@ -72,7 +84,7 @@ mpv renders into a child window of the app and also draws the controls. That kee
 - `TIDEFIN_MPV_LOG=<file>` writes a player log. **It contains your access token**, so remove that before sharing it.
 - `TIDEFIN_MPV_OPTIONS="hwdec=no;vo=gpu"` overrides mpv options.
 
-Settings are in `%LOCALAPPDATA%\Tidefin`. The access token is encrypted for your Windows account.
+Settings are in `%LOCALAPPDATA%\Tidefin`. The access token and keys are encrypted for your Windows account.
 
 ## License
 

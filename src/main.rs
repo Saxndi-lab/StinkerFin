@@ -9,6 +9,7 @@ mod discord;
 mod images;
 mod mpv;
 mod player;
+mod seerr;
 mod tasks;
 mod ui;
 mod web;

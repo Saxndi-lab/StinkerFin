@@ -12,11 +12,13 @@ use crate::config::Config;
 use crate::discord::Discord;
 use crate::images::Images;
 use crate::player::{Outcome, Player};
+use crate::seerr::Seerr;
 use crate::tasks::{self, Load};
 use crate::ui::browse::{Home, Library, Search};
 use crate::ui::detail::Detail;
 use crate::ui::login::Login;
 use crate::ui::person::Person;
+use crate::ui::requests::{Requests, TitlePage};
 use crate::ui::theme::{self, Weight, font, icon_font};
 use crate::ui::widgets::{icon_button, icon_text};
 use crate::ui::{Action, Cx, settings};
@@ -27,6 +29,8 @@ enum Page {
     Library(Box<Library>),
     Detail(Box<Detail>),
     Person(Box<Person>),
+    Requests(Box<Requests>),
+    Title(Box<TitlePage>),
     Settings,
 }
 
@@ -54,6 +58,7 @@ pub struct App {
     screen: Screen,
     player: Option<Player>,
     discord: Discord,
+    seerr: Load<Arc<Seerr>>,
     window: i64,
     toast: Option<(String, f64)>,
 }
@@ -121,7 +126,7 @@ impl SignedIn {
                 Page::Detail(p) => p.refresh(ctx, &self.client),
                 Page::Person(p) => p.refresh(ctx, &self.client),
                 Page::Search(p) => p.refresh(ctx, &self.client),
-                Page::Home | Page::Settings => {}
+                Page::Home | Page::Settings | Page::Requests(_) | Page::Title(_) => {}
             }
         }
     }
@@ -133,6 +138,7 @@ impl App {
         theme::install(ctx);
         ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
         let config = Config::load();
+        theme::apply(ctx, &config.settings.look);
         let repaint = ctx.clone();
         let discord = Discord::new(move || repaint.request_repaint());
         discord.configure(config.settings.discord, &config.settings.discord_app_id);
@@ -142,6 +148,7 @@ impl App {
             images: Images::new(ctx),
             player: None,
             discord,
+            seerr: Load::default(),
             window: native_window(cc),
             toast: None,
         };
@@ -156,6 +163,18 @@ impl App {
             let client = Client::new(&s.server, &self.config.device_id).with_session(&s.user_id, &token);
             let main = SignedIn::new(ctx, client, s.user_name.clone(), s.server_name.clone());
             self.screen = Screen::Main(Box::new(main));
+            self.connect_seerr(ctx);
+        }
+    }
+
+    fn connect_seerr(&mut self, ctx: &egui::Context) {
+        self.seerr = Load::default();
+        if let Screen::Main(main) = &self.screen
+            && self.config.settings.has_seerr()
+        {
+            let s = &self.config.settings;
+            let (address, key, user) = (s.seerr_address.clone(), s.seerr_key.clone(), main.client.user_id.clone());
+            self.seerr = Load::start(ctx, move || Seerr::connect(&address, &key, &user).map(Arc::new));
         }
     }
 
@@ -169,6 +188,7 @@ impl App {
             });
         }
         self.config.session = None;
+        self.seerr = Load::default();
         self.config.save();
         self.images.clear();
         self.screen = Screen::Login(Box::new(Login::new(ctx, &self.config.device_id)));
@@ -232,6 +252,18 @@ impl App {
                 self.discord.configure(s.discord, &s.discord_app_id);
                 self.config.save();
             }
+            Action::OpenTitle(title) => main.push(Page::Title(Box::new(TitlePage::new(*title)))),
+            Action::Requested => {
+                for (_, page) in &mut main.stack {
+                    match page {
+                        Page::Requests(p) => p.reload(),
+                        Page::Search(p) => p.forget_missing(),
+                        _ => {}
+                    }
+                }
+            }
+            Action::ConnectSeerr => self.connect_seerr(ctx),
+            Action::ForgetSeerr => self.seerr = Load::default(),
             Action::SignOut => self.sign_out(ctx, true),
         }
     }
@@ -251,6 +283,7 @@ impl App {
                 return;
             }
         }
+        self.seerr.poll();
         let mut finished = false;
         let mut failed = None;
         main.changes.retain_mut(|c| {
@@ -288,27 +321,30 @@ impl App {
             main.refresh(&ctx);
         }
 
-        sidebar(ui, main);
+        sidebar(ui, main, self.config.settings.has_seerr());
 
         let mut cx = Cx {
             client: &main.client,
             images: &mut self.images,
             settings: &mut self.config.settings,
             discord: self.discord.status(),
+            seerr: &self.seerr,
             actions: vec![],
         };
         let deep = main.stack.len() > 2;
         let mut go_back = false;
-        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
+        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(theme::bg())).show(ui, |ui| {
             let area = ui.max_rect();
             let Some((id, page)) = main.stack.last_mut() else { return };
-            let has_back = matches!(page, Page::Detail(_) | Page::Person(_)) || deep;
+            let has_back = matches!(page, Page::Detail(_) | Page::Person(_) | Page::Title(_)) || deep;
             ui.push_id(*id, |ui| match page {
                 Page::Home => main.home.ui(ui, &mut cx),
                 Page::Search(p) => p.ui(ui, &mut cx),
                 Page::Library(p) => p.ui(ui, &mut cx),
                 Page::Detail(p) => p.ui(ui, &mut cx),
                 Page::Person(p) => p.ui(ui, &mut cx),
+                Page::Requests(p) => p.ui(ui, &mut cx),
+                Page::Title(p) => p.ui(ui, &mut cx),
                 Page::Settings => settings::ui(ui, &mut cx, &main.user, &main.server),
             });
             if has_back {
@@ -343,7 +379,7 @@ impl App {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::new()
-                    .fill(theme::SURFACE_HOVER)
+                    .fill(theme::surface_hover())
                     .corner_radius(12)
                     .inner_margin(egui::Margin::symmetric(20, 14))
                     .show(ui, |ui| {
@@ -365,10 +401,10 @@ fn view_icon(view: &Item) -> &'static str {
     }
 }
 
-fn sidebar(ui: &mut Ui, main: &mut SignedIn) {
+fn sidebar(ui: &mut Ui, main: &mut SignedIn, has_seerr: bool) {
     let compact = ui.available_width() < 980.0;
     let width = if compact { 68.0 } else { 212.0 };
-    let frame = egui::Frame::new().fill(theme::SIDEBAR).inner_margin(egui::Margin::symmetric(10, 16));
+    let frame = egui::Frame::new().fill(theme::sidebar()).inner_margin(egui::Margin::symmetric(10, 16));
     egui::Panel::left("sidebar").exact_size(width).resizable(false).show_separator_line(false).frame(frame).show(
         ui,
         |ui| {
@@ -379,7 +415,7 @@ fn sidebar(ui: &mut Ui, main: &mut SignedIn) {
             if !compact {
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
-                    ui.label(egui::RichText::new(icon::PLAY_CIRCLE).font(icon_font(24.0, true)).color(theme::ACCENT));
+                    ui.label(egui::RichText::new(icon::PLAY_CIRCLE).font(icon_font(24.0, true)).color(theme::accent()));
                     ui.label(egui::RichText::new(crate::APP_NAME).font(font(18.0, Weight::Bold)));
                 });
                 ui.add_space(12.0);
@@ -396,6 +432,9 @@ fn sidebar(ui: &mut Ui, main: &mut SignedIn) {
             };
             if nav(ui, icon::HEART, "Favorites", library == Some(None), compact) {
                 go = Some(Page::Library(Box::new(Library::favorites())));
+            }
+            if has_seerr && nav(ui, icon::PLUS_CIRCLE, "Requests", matches!(current, Page::Requests(_)), compact) {
+                go = Some(Page::Requests(Box::default()));
             }
             ui.add_space(14.0);
             let settings_on = matches!(current, Page::Settings);
@@ -422,10 +461,10 @@ fn nav(ui: &mut Ui, glyph: &str, label: &str, on: bool, compact: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.has_focus(), 0.1);
-    let fill = if on { theme::SURFACE_HOVER } else { theme::SURFACE.gamma_multiply(hover) };
+    let fill = if on { theme::surface_hover() } else { theme::surface().gamma_multiply(hover) };
     ui.painter().rect_filled(rect, 10.0, fill);
     let color = if on { theme::TEXT } else { theme::MUTED.lerp_to_gamma(theme::TEXT, hover) };
-    let glyph_color: Color32 = if on { theme::ACCENT } else { color };
+    let glyph_color: Color32 = if on { theme::accent() } else { color };
     let x = if compact { rect.center().x } else { rect.min.x + 23.0 };
     ui.painter().text(egui::pos2(x, rect.center().y), Align2::CENTER_CENTER, glyph, icon_font(20.0, on), glyph_color);
     let response = if compact {
@@ -484,7 +523,7 @@ impl eframe::App for App {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        theme::BG.to_normalized_gamma_f32()
+        theme::bg().to_normalized_gamma_f32()
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
