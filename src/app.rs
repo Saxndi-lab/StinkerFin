@@ -16,6 +16,7 @@ use crate::tasks::{self, Load};
 use crate::ui::browse::{Home, Library, Search};
 use crate::ui::detail::Detail;
 use crate::ui::login::Login;
+use crate::ui::person::Person;
 use crate::ui::theme::{self, Weight, font, icon_font};
 use crate::ui::widgets::{icon_button, icon_text};
 use crate::ui::{Action, Cx, settings};
@@ -25,6 +26,7 @@ enum Page {
     Search(Box<Search>),
     Library(Box<Library>),
     Detail(Box<Detail>),
+    Person(Box<Person>),
     Settings,
 }
 
@@ -117,6 +119,7 @@ impl SignedIn {
             match page {
                 Page::Library(p) => p.refresh(ctx, &self.client),
                 Page::Detail(p) => p.refresh(ctx, &self.client),
+                Page::Person(p) => p.refresh(ctx, &self.client),
                 Page::Search(p) => p.refresh(ctx, &self.client),
                 Page::Home | Page::Settings => {}
             }
@@ -208,8 +211,12 @@ impl App {
         let Screen::Main(main) = &mut self.screen else { return };
         match action {
             Action::Open(item) => {
-                let page = Detail::new(ctx, &main.client, item);
-                main.push(Page::Detail(Box::new(page)));
+                let page = if item.kind == "Person" {
+                    Page::Person(Box::new(Person::new(ctx, &main.client, item)))
+                } else {
+                    Page::Detail(Box::new(Detail::new(ctx, &main.client, item)))
+                };
+                main.push(page);
             }
             Action::Play(item, start, choice) => self.play(ctx, item, start, choice),
             Action::Favorite(id, on) => {
@@ -295,12 +302,13 @@ impl App {
         egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
             let area = ui.max_rect();
             let Some((id, page)) = main.stack.last_mut() else { return };
-            let has_back = matches!(page, Page::Detail(_)) || deep;
+            let has_back = matches!(page, Page::Detail(_) | Page::Person(_)) || deep;
             ui.push_id(*id, |ui| match page {
                 Page::Home => main.home.ui(ui, &mut cx),
                 Page::Search(p) => p.ui(ui, &mut cx),
                 Page::Library(p) => p.ui(ui, &mut cx),
                 Page::Detail(p) => p.ui(ui, &mut cx),
+                Page::Person(p) => p.ui(ui, &mut cx),
                 Page::Settings => settings::ui(ui, &mut cx, &main.user, &main.server),
             });
             if has_back {

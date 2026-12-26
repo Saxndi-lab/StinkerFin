@@ -11,6 +11,7 @@ mod mpv;
 mod player;
 mod tasks;
 mod ui;
+mod web;
 
 pub const APP_NAME: &str = "Tidefin";
 

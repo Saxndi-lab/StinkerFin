@@ -359,7 +359,11 @@ impl Search {
     pub fn refresh(&mut self, ctx: &egui::Context, client: &Arc<Client>) {
         if !self.sent.is_empty() {
             let (c, term) = (client.clone(), self.sent.clone());
-            self.results.reload(ctx, move || c.search(&term));
+            self.results.reload(ctx, move || {
+                let mut found = c.search(&term)?;
+                found.extend(c.search_people(&term).unwrap_or_default());
+                Ok(found)
+            });
         }
     }
 
@@ -369,7 +373,7 @@ impl Search {
         ui.horizontal(|ui| {
             ui.add_space(PAGE_MARGIN);
             let edit = egui::TextEdit::singleline(&mut self.text)
-                .hint_text("Search movies, shows, episodes and music")
+                .hint_text("Search movies, shows, people and music")
                 .font(font(17.0, Weight::Regular))
                 .margin(egui::Margin::symmetric(16, 12))
                 .desired_width((ui.available_width() - PAGE_MARGIN - 32.0).min(620.0));
@@ -415,6 +419,7 @@ impl Search {
             for (title, kinds, shape) in [
                 ("Movies", &["Movie", "BoxSet"][..], CardShape::Poster),
                 ("Shows", &["Series"], CardShape::Poster),
+                ("People", &["Person"], CardShape::Poster),
                 ("Episodes", &["Episode"], CardShape::Landscape),
                 ("Videos", &["Video", "MusicVideo"], CardShape::Landscape),
                 ("Albums", &["MusicAlbum"], CardShape::Square),

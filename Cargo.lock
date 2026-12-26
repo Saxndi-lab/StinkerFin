@@ -2775,11 +2775,12 @@ dependencies = [
 
 [[package]]
 name = "tidefin"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "eframe",
  "egui",
  "egui-phosphor",
+ "flate2",
  "image",
  "libloading 0.9.1",
  "raw-window-handle",

@@ -184,6 +184,9 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, item: &Item, shape: CardShape, width: f32)
     } else if response.clicked() {
         cx.actions.push(Action::Open(item.clone()));
     }
+    if item.kind == "Person" {
+        return;
+    }
     egui::Popup::context_menu(&response).show(|ui| item_menu(ui, cx, item));
 }
 
@@ -297,6 +300,32 @@ pub fn card_row(ui: &mut Ui, cx: &mut Cx, title: &str, items: &[Item], shape: Op
             ui.push_id(&item.id, |ui| card(ui, cx, item, shape, shape.row_width()));
         }
     });
+}
+
+/// A titled block of cards that wraps onto as many lines as it needs.
+pub fn card_grid(ui: &mut Ui, cx: &mut Cx, title: &str, items: &[Item], shape: CardShape) {
+    if items.is_empty() {
+        return;
+    }
+    ui.add_space(14.0);
+    ui.horizontal(|ui| {
+        ui.add_space(PAGE_MARGIN);
+        section_title(ui, title);
+    });
+    ui.add_space(4.0);
+    let gap = 18.0;
+    let width = ui.available_width() - 2.0 * PAGE_MARGIN;
+    let columns = ((width + gap) / (shape.row_width() + gap)).floor().max(1.0) as usize;
+    for line in items.chunks(columns) {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(PAGE_MARGIN);
+            for item in line {
+                ui.push_id(&item.id, |ui| card(ui, cx, item, shape, shape.row_width()));
+                ui.add_space(gap);
+            }
+        });
+    }
 }
 
 /// Grey shapes in place of a row that is still loading.

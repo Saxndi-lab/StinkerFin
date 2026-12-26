@@ -20,6 +20,8 @@ pub struct Settings {
     pub volume: f64,
     pub subtitle_scale: f32,
     pub discord: bool,
+    /// The user's own key for omdbapi.com, which has Rotten Tomatoes scores.
+    pub omdb_key: String,
     /// The user's own Discord application, which gives the status its name.
     pub discord_app_id: String,
 }
@@ -37,6 +39,7 @@ impl Default for Settings {
             subtitle_scale: 1.0,
             discord: false,
             discord_app_id: String::new(),
+            omdb_key: String::new(),
         }
     }
 }

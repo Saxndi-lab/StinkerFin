@@ -664,7 +664,7 @@ pub fn format_time(secs: f64) -> String {
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
-fn format_bitrate(bits: i64) -> String {
+pub fn format_bitrate(bits: i64) -> String {
     let mbit = bits as f64 / 1e6;
     if mbit < 9.95 { format!("{mbit:.1} Mbit/s") } else { format!("{mbit:.0} Mbit/s") }
 }

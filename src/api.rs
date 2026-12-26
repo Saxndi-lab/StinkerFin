@@ -118,6 +118,8 @@ pub struct MediaStream {
     pub display_title: Option<String>,
     pub title: Option<String>,
     pub language: Option<String>,
+    /// The language's name in the server's own language.
+    pub localized_language: Option<String>,
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub video_range_type: Option<String>,
@@ -209,6 +211,13 @@ pub struct Item {
     pub production_year: Option<i64>,
     pub official_rating: Option<String>,
     pub community_rating: Option<f64>,
+    /// The Rotten Tomatoes score, for servers that look it up.
+    pub critic_rating: Option<f64>,
+    pub provider_ids: HashMap<String, Option<String>>,
+    /// For a person, their birth, death and birthplace.
+    pub premiere_date: Option<String>,
+    pub end_date: Option<String>,
+    pub production_locations: Vec<String>,
     pub run_time_ticks: Option<i64>,
     pub index_number: Option<i64>,
     pub parent_index_number: Option<i64>,
@@ -426,7 +435,7 @@ pub struct Client {
     device_id: String,
 }
 
-fn make_agent(timeout: Duration) -> ureq::Agent {
+pub fn make_agent(timeout: Duration) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig};
     ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
@@ -678,6 +687,30 @@ impl Client {
                 ("recursive", "true"),
                 ("limit", "60"),
                 ("includeItemTypes", "Movie,Series,Episode,Video,MusicVideo,MusicAlbum,Audio,BoxSet"),
+                ("fields", "PrimaryImageAspectRatio"),
+            ],
+        )?;
+        Ok(list.items)
+    }
+
+    pub fn search_people(&self, term: &str) -> Result<Vec<Item>> {
+        let list: ItemList =
+            self.get("/Persons", &[("userId", &self.user_id), ("searchTerm", term), ("limit", "20")])?;
+        Ok(list.items)
+    }
+
+    /// Everything in the library that a person worked on, newest first.
+    pub fn titles_with(&self, person: &str) -> Result<Vec<Item>> {
+        let list: ItemList = self.get(
+            "/Items",
+            &[
+                ("userId", &self.user_id),
+                ("personIds", person),
+                ("recursive", "true"),
+                ("includeItemTypes", "Movie,Series,Episode,Video,MusicVideo"),
+                ("sortBy", "PremiereDate,ProductionYear,SortName"),
+                ("sortOrder", "Descending"),
+                ("limit", "500"),
                 ("fields", "PrimaryImageAspectRatio"),
             ],
         )?;

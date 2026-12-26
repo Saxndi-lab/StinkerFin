@@ -12,8 +12,9 @@ use super::widgets::{
 };
 use super::{Action, Cx};
 use crate::api::{Client, ImageRef, Item, MediaSource, MediaStream, SubtitleChoice, TrackChoice};
-use crate::player::format_time;
+use crate::player::{format_bitrate, format_time};
 use crate::tasks::Load;
+use crate::web::{self, Scores};
 
 pub struct Detail {
     pub item: Item,
@@ -28,6 +29,7 @@ pub struct Detail {
     target: Load<Item>,
     target_id: Option<String>,
     choice: TrackChoice,
+    scores: Load<Scores>,
 }
 
 impl Detail {
@@ -46,6 +48,7 @@ impl Detail {
             target: Load::default(),
             target_id: None,
             choice: TrackChoice::default(),
+            scores: Load::default(),
         };
         page.refresh(ctx, client);
         page
@@ -82,7 +85,12 @@ impl Detail {
             && let Some(full) = &self.full.value
         {
             self.item = full.clone();
+            if let Some(id) = imdb_id(&self.item).filter(|_| self.scores.is_idle()) {
+                let (id, key) = (id.to_owned(), cx.settings.omdb_key.clone());
+                self.scores.reload(ui.ctx(), move || Ok(web::scores(&id, &key)));
+            }
         }
+        self.scores.poll();
         if self.next_up.poll() || self.seasons.poll() {
             self.pick_season(ui.ctx(), cx.client);
         }
@@ -175,7 +183,8 @@ impl Detail {
                     }
                 }
                 ui.label(egui::RichText::new(&item.name).font(font(34.0, Weight::Bold)));
-                ui.label(egui::RichText::new(facts(&item)).font(font(14.0, Weight::Medium)).color(theme::MUTED));
+                ui.label(egui::RichText::new(facts(&item, self.scores.value.as_ref().is_some_and(|s| s.imdb.is_some()))).font(font(14.0, Weight::Medium)).color(theme::MUTED));
+                self.score_pills(ui);
                 if let Some(source) = item.media_sources.first() {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -186,6 +195,7 @@ impl Detail {
                 }
                 ui.add_space(4.0);
                 self.track_pickers(ui, cx);
+                self.file_facts(ui);
                 self.buttons(ui, cx, &item);
                 ui.add_space(4.0);
                 if let Some(t) = item.taglines.first() {
@@ -202,6 +212,56 @@ impl Detail {
     fn next_episode(&self) -> Option<&Item> {
         let next = self.next_up.value.as_ref().and_then(|n| n.first());
         next.or_else(|| self.episodes.value.as_ref().and_then(|e| e.first()))
+    }
+
+    /// The file the Play button starts.
+    fn source(&self) -> Option<&MediaSource> {
+        let item = if self.item.kind == "Series" { self.target.value.as_ref()? } else { &self.item };
+        Some(item).filter(|i| i.is_playable() && i.kind != "Audio")?.media_sources.first()
+    }
+
+    fn score_pills(&self, ui: &mut Ui) {
+        let found = self.scores.value.clone().unwrap_or_default();
+        let from_server = self.item.critic_rating.map(|r| r.round().clamp(0.0, 100.0) as u8);
+        let tomatoes = found.rotten_tomatoes.or(from_server);
+        if found.imdb.is_none() && tomatoes.is_none() && found.problem.is_none() {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if let Some(score) = found.imdb {
+                let url = format!("https://www.imdb.com/title/{}/", imdb_id(&self.item).unwrap_or_default());
+                score_pill(ui, "IMDb", &format!("{score:.1}"), Color32::from_rgb(245, 197, 24))
+                    .on_hover_text("Open on IMDb")
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+                    .then(|| ui.ctx().open_url(egui::OpenUrl::new_tab(url)));
+            }
+            if let Some(score) = tomatoes {
+                // Rotten Tomatoes calls 60% and up fresh.
+                let (color, word) = if score >= 60 {
+                    (Color32::from_rgb(250, 92, 66), "Fresh")
+                } else {
+                    (Color32::from_rgb(120, 190, 70), "Rotten")
+                };
+                score_pill(ui, "Rotten Tomatoes", &format!("{score}%"), color).on_hover_text(word);
+            }
+            if let Some(problem) = found.problem {
+                ui.label(egui::RichText::new(problem).color(theme::WARN));
+            }
+        });
+    }
+
+    fn file_facts(&self, ui: &mut Ui) {
+        let Some(source) = self.source() else { return };
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (name, value) in file_facts(source) {
+                ui.label(egui::RichText::new(name).font(font(13.0, Weight::Regular)).color(theme::MUTED));
+                ui.label(egui::RichText::new(value).font(font(13.0, Weight::SemiBold)));
+                ui.add_space(12.0);
+            }
+        });
     }
 
     /// Drop-downs for the sound and subtitles to start with.
@@ -359,7 +419,7 @@ impl Detail {
         row(ui, "Cast and crew", |ui| {
             for (n, p) in cast.into_iter().enumerate() {
                 ui.push_id(n, |ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(112.0, 160.0), Sense::hover());
+                    let (rect, response) = ui.allocate_exact_size(vec2(112.0, 160.0), Sense::click());
                     if !ui.is_rect_visible(rect) {
                         return;
                     }
@@ -369,7 +429,21 @@ impl Detail {
                         kind: "Primary",
                         tag: tag.clone(),
                     });
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &p.name));
                     cover_image(ui, cx, face, image.as_ref(), 50, icon::USER);
+                    let active = response.hovered() || response.has_focus();
+                    if active {
+                        ui.painter().circle_stroke(face.center(), 50.0, egui::Stroke::new(2.0, theme::ACCENT));
+                    }
+                    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        cx.actions.push(Action::Open(Item {
+                            id: p.id.clone(),
+                            name: p.name.clone(),
+                            kind: "Person".into(),
+                            image_tags: p.primary_image_tag.iter().map(|t| ("Primary".into(), t.clone())).collect(),
+                            ..Default::default()
+                        }));
+                    }
                     let center = |y: f32, font, color, text: &str| {
                         let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
                         job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
@@ -462,7 +536,59 @@ fn minutes(secs: f64) -> String {
     }
 }
 
-fn facts(item: &Item) -> String {
+fn imdb_id(item: &Item) -> Option<&str> {
+    item.provider_ids.get("Imdb")?.as_deref()
+}
+
+/// A score with the name of the site it comes from.
+fn score_pill(ui: &mut Ui, site: &str, score: &str, color: Color32) -> egui::Response {
+    let frame = egui::Frame::new().fill(theme::SURFACE).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 5));
+    let inner = frame.show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 7.0;
+        let label = |text: &str, color| {
+            egui::Label::new(egui::RichText::new(text).font(font(13.5, Weight::Bold)).color(color)).selectable(false)
+        };
+        ui.add(label(site, color));
+        ui.add(label(score, theme::TEXT));
+    });
+    inner.response.interact(Sense::click())
+}
+
+/// Languages, size and bitrate, each with its name.
+fn file_facts(source: &MediaSource) -> Vec<(&'static str, String)> {
+    let languages = |kind: &str| {
+        let mut out: Vec<String> = vec![];
+        for m in source.media_streams.iter().filter(|m| m.kind == kind) {
+            // "und" stands for undetermined.
+            let code = m.language.as_deref().filter(|l| !l.is_empty() && *l != "und");
+            let name = m.localized_language.clone().filter(|_| code.is_some()).or(code.map(str::to_uppercase));
+            out.extend(name.filter(|n| !out.contains(n)));
+        }
+        out
+    };
+    let list = |mut names: Vec<String>| {
+        let hidden = names.len().saturating_sub(5);
+        names.truncate(5);
+        if hidden > 0 { format!("{} +{hidden}", names.join(", ")) } else { names.join(", ") }
+    };
+    let audio = languages("Audio");
+    let mut out = vec![("Language", if audio.is_empty() { "Unknown".into() } else { list(audio) })];
+    let subtitles = languages("Subtitle");
+    if !subtitles.is_empty() {
+        out.push(("Subtitles", list(subtitles)));
+    }
+    out.extend(source.size.filter(|s| *s > 0).map(|s| ("Size", format_size(s))));
+    out.extend(source.bitrate.filter(|b| *b > 0).map(|b| ("Bitrate", format_bitrate(b))));
+    out
+}
+
+/// Counted like Windows Explorer, where 1 GB is 1024 MB.
+fn format_size(bytes: i64) -> String {
+    let mb = bytes as f64 / 1024.0 / 1024.0;
+    if mb < 1000.0 { format!("{mb:.0} MB") } else { format!("{:.1} GB", mb / 1024.0) }
+}
+
+fn facts(item: &Item, has_imdb: bool) -> String {
     let mut out: Vec<String> = vec![];
     if item.kind == "Episode" {
         out.extend(item.episode_code());
@@ -470,7 +596,8 @@ fn facts(item: &Item) -> String {
     out.extend(item.production_year.map(|y| y.to_string()));
     out.push(minutes(item.runtime_secs()));
     out.extend(item.official_rating.clone());
-    out.extend(item.community_rating.map(|r| format!("★ {r:.1}")));
+    // From TMDB or IMDb, depending on the server.
+    out.extend(item.community_rating.filter(|_| !has_imdb).map(|r| format!("★ {r:.1}")));
     out.extend(item.genres.iter().take(3).cloned());
     out.retain(|s| !s.is_empty());
     out.join("  ·  ")
@@ -545,6 +672,33 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(format_tags(&source), ["4K", "Dolby Vision", "HEVC", "TrueHD Atmos 7.1"]);
+    }
+
+    #[test]
+    fn file_facts_name_languages_size_and_bitrate() {
+        let stream = |kind: &str, code: &str, name: Option<&str>| MediaStream {
+            kind: kind.into(),
+            language: Some(code.into()),
+            localized_language: name.map(Into::into),
+            ..Default::default()
+        };
+        let mut source = MediaSource {
+            size: Some(13_314_398_618),
+            bitrate: Some(16_200_000),
+            media_streams: vec![
+                stream("Audio", "eng", Some("English")),
+                stream("Audio", "eng", Some("English")),
+                stream("Audio", "ger", None),
+                stream("Subtitle", "und", Some("Undetermined")),
+            ],
+            ..Default::default()
+        };
+        let expected = [("Language", "English, GER"), ("Size", "12.4 GB"), ("Bitrate", "16 Mbit/s")];
+        assert_eq!(file_facts(&source), expected.map(|(n, v)| (n, v.to_owned())));
+        source.media_streams.clear();
+        source.size = Some(734_003_200);
+        assert_eq!(file_facts(&source)[0].1, "Unknown");
+        assert_eq!(file_facts(&source)[1].1, "700 MB");
     }
 
     #[test]

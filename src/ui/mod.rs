@@ -1,6 +1,7 @@
 pub mod browse;
 pub mod detail;
 pub mod login;
+pub mod person;
 pub mod settings;
 pub mod theme;
 pub mod widgets;
@@ -15,6 +16,7 @@ use crate::images::Images;
 /// What a page asks the app to do. Pages never change app state themselves.
 #[allow(clippy::large_enum_variant)] // Made a few times per click, never stored.
 pub enum Action {
+    /// The item may also be a person.
     Open(Item),
     /// `None` resumes where the user stopped.
     Play(Item, Option<f64>, TrackChoice),

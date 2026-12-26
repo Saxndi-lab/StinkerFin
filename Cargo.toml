@@ -1,6 +1,6 @@
 [package]
 name = "tidefin"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-or-later"
@@ -10,6 +10,7 @@ description = "A fast native Jellyfin client for Windows"
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "glow", "x11", "system_fonts", "clipboard", "links"] }
 egui = "0.38"
 egui-phosphor = { version = "0.15", features = ["regular", "fill"] }
+flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 libloading = "0.9"
 raw-window-handle = "0.6"

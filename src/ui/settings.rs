@@ -57,6 +57,18 @@ pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str) {
                 });
             });
             section(ui, "Discord", |ui| discord(ui, cx));
+            section(ui, "Scores", |ui| {
+                let detail = "Adds Rotten Tomatoes scores your server doesn't have. Free, optional.";
+                setting(ui, "OMDb key", detail, |ui| {
+                    let key = &mut cx.settings.omdb_key;
+                    let edit = egui::TextEdit::singleline(key).hint_text("8 characters").desired_width(190.0);
+                    if ui.add(edit.margin(egui::Margin::symmetric(12, 9))).changed() {
+                        key.retain(|c| c.is_ascii_alphanumeric());
+                    }
+                });
+                ui.hyperlink("https://www.omdbapi.com/apikey.aspx");
+                ui.add_space(4.0);
+            });
             section(ui, "Account", |ui| {
                 setting(ui, user, server, |ui| {
                     if ui.button("Sign out").clicked() {
