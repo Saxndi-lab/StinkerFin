@@ -1,0 +1,94 @@
+//! Background work: a small thread pool and `Load`, a value that arrives later.
+
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex, OnceLock};
+
+type Job = Box<dyn FnOnce() + Send>;
+
+fn pool() -> &'static Sender<Job> {
+    static POOL: OnceLock<Sender<Job>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let (tx, rx) = channel::<Job>();
+        let rx = Arc::new(Mutex::new(rx));
+        for i in 0..8 {
+            let rx = rx.clone();
+            std::thread::Builder::new()
+                .name(format!("worker-{i}"))
+                .spawn(move || {
+                    loop {
+                        let job = rx.lock().unwrap().recv();
+                        match job {
+                            Ok(job) => job(),
+                            Err(_) => return,
+                        }
+                    }
+                })
+                .expect("spawn worker");
+        }
+        tx
+    })
+}
+
+/// Runs `job` on a worker thread.
+pub fn spawn(job: impl FnOnce() + Send + 'static) {
+    let _ = pool().send(Box::new(job));
+}
+
+/// A value loaded in the background. Reloading keeps the old value visible until
+/// the new one arrives, so pages never flash empty.
+pub struct Load<T> {
+    pending: Option<Receiver<Result<T, String>>>,
+    pub value: Option<T>,
+    pub error: Option<String>,
+}
+
+impl<T> Default for Load<T> {
+    fn default() -> Self {
+        Self { pending: None, value: None, error: None }
+    }
+}
+
+impl<T: Send + 'static> Load<T> {
+    pub fn start(ctx: &egui::Context, f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Self {
+        let mut load = Self::default();
+        load.reload(ctx, f);
+        load
+    }
+
+    pub fn reload(&mut self, ctx: &egui::Context, f: impl FnOnce() -> Result<T, String> + Send + 'static) {
+        let (tx, rx) = channel();
+        self.pending = Some(rx);
+        let ctx = ctx.clone();
+        spawn(move || {
+            let _ = tx.send(f());
+            ctx.request_repaint();
+        });
+    }
+
+    /// Picks up a finished result. Returns true when something just arrived.
+    pub fn poll(&mut self) -> bool {
+        let Some(rx) = &self.pending else { return false };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("Something went wrong while loading".into()),
+        };
+        self.pending = None;
+        match result {
+            Ok(v) => {
+                self.value = Some(v);
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e),
+        }
+        true
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.pending.is_none() && self.value.is_none() && self.error.is_none()
+    }
+}

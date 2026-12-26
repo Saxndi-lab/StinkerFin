@@ -1,0 +1,51 @@
+// Release builds are a plain window without a console.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod api;
+mod app;
+mod ass;
+mod config;
+mod images;
+mod mpv;
+mod player;
+mod tasks;
+mod ui;
+
+pub const APP_NAME: &str = "Tidefin";
+
+const RENDERER: &str = "TIDEFIN_RENDERER";
+
+fn main() {
+    mpv::preload();
+    let compatible = std::env::var(RENDERER).is_ok_and(|v| v == "opengl");
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    if cfg!(windows)
+        && let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup
+    {
+        use eframe::wgpu::Backends;
+        // Some Vulkan drivers take over the whole window, which would cover mpv's.
+        setup.instance_descriptor.backends = Backends::from_env().unwrap_or(Backends::DX12);
+    }
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(APP_NAME)
+            .with_app_id(APP_NAME)
+            .with_icon(icon)
+            .with_inner_size([1360.0, 840.0])
+            .with_min_inner_size([640.0, 480.0]),
+        renderer: if compatible { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
+        wgpu_options,
+        centered: true,
+        ..Default::default()
+    };
+    let result = eframe::run_native(APP_NAME, options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))));
+    if let Err(e) = result {
+        eprintln!("{e}");
+        // Without a working Direct3D or Vulkan driver, start again with OpenGL.
+        // A new process is needed because a window event loop can't be reused.
+        if !compatible && let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).env(RENDERER, "opengl").spawn();
+        }
+    }
+}

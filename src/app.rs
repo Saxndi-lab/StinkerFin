@@ -1,0 +1,469 @@
+//! Ties the pages, the player and the saved state together.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use egui::{Align2, Color32, CursorIcon, Key, PointerButton, Rect, Sense, Ui, vec2};
+use egui_phosphor::regular as icon;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+use crate::api::{Client, Item};
+use crate::config::Config;
+use crate::images::Images;
+use crate::player::{Outcome, Player};
+use crate::tasks::{self, Load};
+use crate::ui::browse::{Home, Library, Search};
+use crate::ui::detail::Detail;
+use crate::ui::login::Login;
+use crate::ui::theme::{self, Weight, font, icon_font};
+use crate::ui::widgets::{icon_button, icon_text};
+use crate::ui::{Action, Cx, settings};
+
+enum Page {
+    Home,
+    Search(Box<Search>),
+    Library(Box<Library>),
+    Detail(Box<Detail>),
+    Settings,
+}
+
+struct SignedIn {
+    client: Arc<Client>,
+    user: String,
+    server: String,
+    views: Load<Vec<Item>>,
+    home: Home,
+    /// Each page has a number, so its scroll position is its own.
+    stack: Vec<(u64, Page)>,
+    next_page: u64,
+    /// Results of changes made on the server, such as "watched".
+    changes: Vec<Load<()>>,
+}
+
+enum Screen {
+    Login(Box<Login>),
+    Main(Box<SignedIn>),
+}
+
+pub struct App {
+    config: Config,
+    images: Images,
+    screen: Screen,
+    player: Option<Player>,
+    window: i64,
+    toast: Option<(String, f64)>,
+}
+
+fn native_window(cc: &eframe::CreationContext<'_>) -> i64 {
+    match cc.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get() as i64,
+        Ok(RawWindowHandle::Xlib(h)) => h.window as i64,
+        Ok(RawWindowHandle::Xcb(h)) => h.window.get() as i64,
+        _ => 0,
+    }
+}
+
+impl SignedIn {
+    fn new(ctx: &egui::Context, client: Client, user: String, server: String) -> Self {
+        let client = Arc::new(client);
+        let c = client.clone();
+        let mut home = Home::default();
+        home.load(ctx, &client, &[]);
+        Self {
+            views: Load::start(ctx, move || c.views()),
+            client,
+            user,
+            server,
+            home,
+            stack: vec![(0, Page::Home)],
+            next_page: 1,
+            changes: vec![],
+        }
+    }
+
+    fn push(&mut self, page: Page) {
+        self.stack.push((self.next_page, page));
+        self.next_page += 1;
+        if self.stack.len() > 30 {
+            self.stack.remove(1);
+        }
+    }
+
+    /// Switches to a page from the sidebar, dropping the history.
+    fn go(&mut self, page: Page) {
+        self.stack.truncate(1);
+        if !matches!(page, Page::Home) {
+            self.push(page);
+        }
+    }
+
+    fn back(&mut self) {
+        if self.stack.len() > 1 {
+            self.stack.pop();
+        }
+    }
+
+    fn views(&self) -> &[Item] {
+        self.views.value.as_deref().unwrap_or(&[])
+    }
+
+    /// Reloads everything that shows watch state.
+    fn refresh(&mut self, ctx: &egui::Context) {
+        let views = self.views().to_vec();
+        self.home.load(ctx, &self.client, &views);
+        for (_, page) in &mut self.stack {
+            match page {
+                Page::Library(p) => p.refresh(ctx, &self.client),
+                Page::Detail(p) => p.refresh(ctx, &self.client),
+                Page::Search(p) => p.refresh(ctx, &self.client),
+                Page::Home | Page::Settings => {}
+            }
+        }
+    }
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let ctx = &cc.egui_ctx;
+        theme::install(ctx);
+        ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
+        let config = Config::load();
+        let mut app = Self {
+            screen: Screen::Login(Box::new(Login::new(ctx, &config.device_id))),
+            config,
+            images: Images::new(ctx),
+            player: None,
+            window: native_window(cc),
+            toast: None,
+        };
+        app.resume_session(ctx);
+        app
+    }
+
+    fn resume_session(&mut self, ctx: &egui::Context) {
+        if let Some(s) = &self.config.session
+            && let Some(token) = s.token()
+        {
+            let client = Client::new(&s.server, &self.config.device_id).with_session(&s.user_id, &token);
+            let main = SignedIn::new(ctx, client, s.user_name.clone(), s.server_name.clone());
+            self.screen = Screen::Main(Box::new(main));
+        }
+    }
+
+    fn sign_out(&mut self, ctx: &egui::Context, tell_server: bool) {
+        if let Screen::Main(main) = &self.screen
+            && tell_server
+        {
+            let client = main.client.clone();
+            tasks::spawn(move || {
+                let _ = client.logout();
+            });
+        }
+        self.config.session = None;
+        self.config.save();
+        self.images.clear();
+        self.screen = Screen::Login(Box::new(Login::new(ctx, &self.config.device_id)));
+    }
+
+    fn play(&mut self, ctx: &egui::Context, item: Item, start: Option<f64>) {
+        let Screen::Main(main) = &self.screen else { return };
+        let client = main.client.clone();
+        match Player::open(ctx, self.window, client, self.config.settings.clone(), item, start) {
+            Ok(p) => {
+                ctx.memory_mut(|m| m.stop_text_input());
+                self.player = Some(p);
+            }
+            Err(e) => self.show_toast(ctx, e),
+        }
+    }
+
+    fn stop_player(&mut self, ctx: &egui::Context, exiting: bool) {
+        let Some(player) = self.player.take() else { return };
+        self.config.settings.volume = player.volume;
+        self.config.save();
+        let reported = player.close(ctx);
+        if exiting {
+            reported.wait(Duration::from_secs(3));
+        } else if let Screen::Main(main) = &mut self.screen {
+            // Counts as a change, so pages reload once the server has the final position.
+            main.changes.push(Load::start(ctx, move || {
+                reported.wait(Duration::from_secs(20));
+                Ok(())
+            }));
+        }
+    }
+
+    fn show_toast(&mut self, ctx: &egui::Context, text: String) {
+        self.toast = Some((text, ctx.input(|i| i.time)));
+    }
+
+    fn apply(&mut self, ctx: &egui::Context, action: Action) {
+        let Screen::Main(main) = &mut self.screen else { return };
+        match action {
+            Action::Open(item) => {
+                let page = Detail::new(ctx, &main.client, item);
+                main.push(Page::Detail(Box::new(page)));
+            }
+            Action::Play(item, start) => self.play(ctx, item, start),
+            Action::Favorite(id, on) => {
+                let c = main.client.clone();
+                main.changes.push(Load::start(ctx, move || c.set_favorite(&id, on)));
+            }
+            Action::Played(id, on) => {
+                let c = main.client.clone();
+                main.changes.push(Load::start(ctx, move || c.set_played(&id, on)));
+            }
+            Action::SaveSettings => self.config.save(),
+            Action::SignOut => self.sign_out(ctx, true),
+        }
+    }
+
+    fn main_ui(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let Screen::Main(main) = &mut self.screen else { return };
+
+        if main.views.poll() {
+            if main.views.value.is_some() {
+                let views = main.views().to_vec();
+                main.home.load_latest(&ctx, &main.client, &views);
+            } else if main.views.error.as_deref().is_some_and(|e| e.contains("rejected the sign-in")) {
+                self.sign_out(&ctx, false);
+                let login = Login::new(&ctx, &self.config.device_id);
+                self.screen = Screen::Login(Box::new(login.with_error("Your sign-in expired. Sign in again.".into())));
+                return;
+            }
+        }
+        let mut finished = false;
+        let mut failed = None;
+        main.changes.retain_mut(|c| {
+            if !c.poll() {
+                return true;
+            }
+            finished = true;
+            failed = c.error.take().or(failed.take());
+            false
+        });
+        if finished {
+            main.refresh(&ctx);
+        }
+
+        let typing = ctx.text_edit_focused();
+        let (back, search, reload) = ctx.input(|i| {
+            (
+                i.pointer.button_pressed(PointerButton::Extra1)
+                    || i.key_pressed(Key::BrowserBack)
+                    || i.key_pressed(Key::Escape)
+                    || (!typing && i.key_pressed(Key::Backspace)),
+                i.modifiers.command && i.key_pressed(Key::F),
+                i.key_pressed(Key::F5),
+            )
+        });
+        if back && !egui::Popup::is_any_open(&ctx) {
+            main.back();
+        }
+        if search && !matches!(main.stack.last(), Some((_, Page::Search(_)))) {
+            main.go(Page::Search(Box::default()));
+        }
+        if reload {
+            let c = main.client.clone();
+            main.views.reload(&ctx, move || c.views());
+            main.refresh(&ctx);
+        }
+
+        sidebar(ui, main);
+
+        let mut cx = Cx {
+            client: &main.client,
+            images: &mut self.images,
+            settings: &mut self.config.settings,
+            actions: vec![],
+        };
+        let deep = main.stack.len() > 2;
+        let mut go_back = false;
+        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
+            let area = ui.max_rect();
+            let Some((id, page)) = main.stack.last_mut() else { return };
+            let has_back = matches!(page, Page::Detail(_)) || deep;
+            ui.push_id(*id, |ui| match page {
+                Page::Home => main.home.ui(ui, &mut cx),
+                Page::Search(p) => p.ui(ui, &mut cx),
+                Page::Library(p) => p.ui(ui, &mut cx),
+                Page::Detail(p) => p.ui(ui, &mut cx),
+                Page::Settings => settings::ui(ui, &mut cx, &main.user, &main.server),
+            });
+            if has_back {
+                let at = Rect::from_min_size(area.min + vec2(24.0, 18.0), vec2(40.0, 40.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+                    go_back = icon_button(ui, icon::ARROW_LEFT, "Back", 40.0).clicked();
+                });
+            }
+        });
+        let actions = cx.actions;
+        if go_back {
+            main.back();
+        }
+        for action in actions {
+            self.apply(&ctx, action);
+        }
+        if let Some(e) = failed {
+            self.show_toast(&ctx, e);
+        }
+    }
+
+    fn draw_toast(&mut self, ctx: &egui::Context) {
+        let Some((text, since)) = &self.toast else { return };
+        let left = 6.0 - (ctx.input(|i| i.time) - since);
+        if left <= 0.0 {
+            self.toast = None;
+            return;
+        }
+        ctx.request_repaint_after_secs(left as f32);
+        egui::Area::new(egui::Id::unique("toast"))
+            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -28.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(theme::SURFACE_HOVER)
+                    .corner_radius(12)
+                    .inner_margin(egui::Margin::symmetric(20, 14))
+                    .show(ui, |ui| {
+                        ui.set_max_width(560.0);
+                        ui.label(icon_text(icon::WARNING_CIRCLE, text, 14.0, Weight::Medium));
+                    });
+            });
+    }
+}
+
+fn view_icon(view: &Item) -> &'static str {
+    match view.collection_type.as_deref() {
+        Some("movies") => icon::FILM_SLATE,
+        Some("tvshows") => icon::TELEVISION,
+        Some("music") => icon::MUSIC_NOTES,
+        Some("boxsets") => icon::STACK,
+        Some("playlists") => icon::PLAYLIST,
+        _ => icon::FOLDER,
+    }
+}
+
+fn sidebar(ui: &mut Ui, main: &mut SignedIn) {
+    let compact = ui.available_width() < 980.0;
+    let width = if compact { 68.0 } else { 212.0 };
+    let frame = egui::Frame::new().fill(theme::SIDEBAR).inner_margin(egui::Margin::symmetric(10, 16));
+    egui::Panel::left("sidebar").exact_size(width).resizable(false).show_separator_line(false).frame(frame).show(
+        ui,
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let mut go = None;
+            // The page opened from the sidebar decides what is highlighted.
+            let current = main.stack.get(1).map_or(&main.stack[0].1, |p| &p.1);
+            if !compact {
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    ui.label(egui::RichText::new(icon::PLAY_CIRCLE).font(icon_font(24.0, true)).color(theme::ACCENT));
+                    ui.label(egui::RichText::new(crate::APP_NAME).font(font(18.0, Weight::Bold)));
+                });
+                ui.add_space(12.0);
+            }
+            if nav(ui, icon::HOUSE, "Home", matches!(current, Page::Home), compact) {
+                go = Some(Page::Home);
+            }
+            if nav(ui, icon::MAGNIFYING_GLASS, "Search", matches!(current, Page::Search(_)), compact) {
+                go = Some(Page::Search(Box::default()));
+            }
+            let library = match current {
+                Page::Library(l) => Some(l.view_id()),
+                _ => None,
+            };
+            if nav(ui, icon::HEART, "Favorites", library == Some(None), compact) {
+                go = Some(Page::Library(Box::new(Library::favorites())));
+            }
+            ui.add_space(14.0);
+            let settings_on = matches!(current, Page::Settings);
+            let room = (ui.available_height() - 52.0).max(60.0);
+            egui::ScrollArea::vertical().max_height(room).auto_shrink([false, false]).show(ui, |ui| {
+                for view in main.views() {
+                    let on = library == Some(Some(&view.id));
+                    if nav(ui, view_icon(view), &view.name, on, compact) {
+                        go = Some(Page::Library(Box::new(Library::new(ui.ctx(), &main.client, view))));
+                    }
+                }
+            });
+            if nav(ui, icon::GEAR, "Settings", settings_on, compact) {
+                go = Some(Page::Settings);
+            }
+            if let Some(page) = go {
+                main.go(page);
+            }
+        },
+    );
+}
+
+fn nav(ui: &mut Ui, glyph: &str, label: &str, on: bool, compact: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
+    let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.has_focus(), 0.1);
+    let fill = if on { theme::SURFACE_HOVER } else { theme::SURFACE.gamma_multiply(hover) };
+    ui.painter().rect_filled(rect, 10.0, fill);
+    let color = if on { theme::TEXT } else { theme::MUTED.lerp_to_gamma(theme::TEXT, hover) };
+    let glyph_color: Color32 = if on { theme::ACCENT } else { color };
+    let x = if compact { rect.center().x } else { rect.min.x + 23.0 };
+    ui.painter().text(egui::pos2(x, rect.center().y), Align2::CENTER_CENTER, glyph, icon_font(20.0, on), glyph_color);
+    let response = if compact {
+        response.on_hover_text(label)
+    } else {
+        let at = egui::pos2(rect.min.x + 44.0, rect.center().y - 9.0);
+        crate::ui::widgets::text_block(ui, at, rect.width() - 52.0, 1, font(14.0, Weight::Medium), color, label);
+        response
+    };
+    response.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let outcome = match &mut self.player {
+            Some(p) => p.tick(ctx),
+            None => return,
+        };
+        match outcome {
+            Outcome::Continue => {}
+            Outcome::Close => self.stop_player(ctx, false),
+            Outcome::Failed(e) => {
+                self.stop_player(ctx, false);
+                self.show_toast(ctx, e);
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if let Some(p) = &mut self.player {
+            p.ui(ui);
+            return;
+        }
+        self.images.begin_frame(&ctx);
+        if ctx.input(|i| i.key_pressed(Key::F11)) {
+            let on = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!on));
+        }
+        match &mut self.screen {
+            Screen::Login(login) => {
+                if let Some(session) = login.ui(ui) {
+                    self.config.session = Some(session);
+                    self.config.save();
+                    self.resume_session(&ctx);
+                }
+            }
+            Screen::Main(_) => self.main_ui(ui),
+        }
+        self.draw_toast(&ctx);
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        theme::BG.to_normalized_gamma_f32()
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let ctx = egui::Context::default();
+        self.stop_player(&ctx, true);
+    }
+}

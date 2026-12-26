@@ -1,0 +1,61 @@
+# Tidefin
+
+A fast, native [Jellyfin](https://jellyfin.org) client for Windows 11, written in Rust.
+
+- **Plays the original file.** Video goes through libmpv with FFmpeg, so HEVC, AV1, VP9, H.264, MPEG-2, VC-1, Dolby and DTS audio, and ASS, PGS and SRT subtitles play without the server converting them. If a file won't open, the app asks the server to convert it.
+- **Hardware decoding, HDR and Dolby Vision** through mpv's Direct3D 11 output.
+- **Light on resources.** The interface is drawn by the graphics card, only redraws when something changes, and lays out only what is on screen.
+- Continue watching, next up, resume, favorites, search, filters, seasons and episodes, collections, music albums, seek previews, chapters, skip intro and credits, automatic next episode, Quick Connect, and server discovery.
+
+Not supported yet: live TV, photos, books, offline downloads, and SyncPlay.
+
+## Keyboard
+
+| Key | Action |
+|---|---|
+| Space, K | Pause or play |
+| ← → / J L | Skip 10 s / 30 s |
+| ↑ ↓, M | Volume, mute |
+| F, F11 | Full screen |
+| A, C | Audio and subtitle menus |
+| S, N | Skip intro, next episode |
+| I | Playback details |
+| Esc | Close menu, leave full screen, stop |
+| Ctrl+F, F5 | Search, reload (while browsing) |
+
+## Building
+
+The installer is built on Linux (or WSL):
+
+```sh
+rustup target add x86_64-pc-windows-gnu
+sudo apt install mingw-w64 nsis p7zip-full curl
+packaging/build.sh      # writes dist/Tidefin-Setup-<version>.exe
+```
+
+`cargo test` runs the unit tests. On Linux, `cargo run` works for development when `libmpv2` is installed.
+
+## Code map
+
+| File | What it does |
+|---|---|
+| `src/api.rs` | Jellyfin HTTP client, data model, device profile |
+| `src/mpv.rs` | libmpv bindings and event thread |
+| `src/player.rs` | Playback session, controls, progress reports |
+| `src/ass.rs` | Draws the controls as vector shapes inside mpv |
+| `src/images.rs` | Artwork loading, disk cache, texture budget |
+| `src/app.rs`, `src/ui/` | Navigation and pages |
+
+mpv renders into a child window of the app and also draws the controls. That keeps Direct3D 11, HDR and zero-copy decoding available, which mpv's embedding API for other renderers does not offer.
+
+## Troubleshooting
+
+- `TIDEFIN_RENDERER=opengl` draws the interface with OpenGL instead of Direct3D 12. The app also switches by itself when Direct3D 12 isn't available.
+- `TIDEFIN_MPV_LOG=<file>` writes a player log. **It contains your access token**, so remove that before sharing it.
+- `TIDEFIN_MPV_OPTIONS="hwdec=no;vo=gpu"` overrides mpv options.
+
+Settings are in `%LOCALAPPDATA%\Tidefin`. The access token is encrypted for your Windows account.
+
+## License
+
+GPL-3.0-or-later. See [THIRD-PARTY.md](THIRD-PARTY.md) for bundled components.
