@@ -180,7 +180,7 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, item: &Item, shape: CardShape, width: f32)
 
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     if played_from_button {
-        cx.actions.push(Action::Play(item.clone(), None));
+        cx.actions.push(Action::Play(item.clone(), None, Default::default()));
     } else if response.clicked() {
         cx.actions.push(Action::Open(item.clone()));
     }
@@ -194,7 +194,7 @@ fn menu_button(ui: &mut Ui, glyph: &str, label: &str) -> Response {
 fn item_menu(ui: &mut Ui, cx: &mut Cx, item: &Item) {
     ui.set_min_width(180.0);
     if item.is_playable() && menu_button(ui, icon::PLAY, "Play").clicked() {
-        cx.actions.push(Action::Play(item.clone(), None));
+        cx.actions.push(Action::Play(item.clone(), None, Default::default()));
     }
     let data = &item.user_data;
     let (label, glyph) = if data.played { ("Mark as unwatched", icon::EYE_SLASH) } else { ("Mark as watched", icon::CHECK) };

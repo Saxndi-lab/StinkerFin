@@ -12,10 +12,11 @@ use egui_phosphor::regular as icon;
 use serde_json::{Value, json};
 
 use crate::api::{
-    Client, Item, MediaSource, PlaybackRequest, Segment, Trickplay, secs_to_ticks, ticks_to_secs,
+    Client, Item, MediaSource, PlaybackRequest, Segment, TrackChoice, Trickplay, secs_to_ticks, ticks_to_secs,
 };
 use crate::ass::{Align, Canvas, WHITE, ellipsize, rect};
 use crate::config::Settings;
+use crate::discord::Presence;
 use crate::mpv::{Ended, Mpv, State, Track, exe_dir};
 use crate::tasks::Load;
 
@@ -73,6 +74,7 @@ pub struct Player {
     pub volume: f64,
     muted: bool,
     queue: Vec<Item>,
+    choice: TrackChoice,
     preparing: Load<Prepared>,
     current: Option<Current>,
     tried_transcoding: bool,
@@ -154,12 +156,23 @@ struct OpenRequest {
     source: Option<String>,
     audio: Option<i64>,
     subtitle: Option<i64>,
+    /// Used for whichever of `audio` and `subtitle` is not set.
+    choice: TrackChoice,
 }
 
-fn prepare(client: &Client, req: OpenRequest) -> Result<Prepared, String> {
+fn prepare(client: &Client, mut req: OpenRequest) -> Result<Prepared, String> {
     // Lists carry partial items. Playback needs trickplay data and fresh progress.
     let item = client.item(&req.item.id)?;
     let start = req.start.unwrap_or_else(|| item.resume_secs());
+    if !req.choice.is_empty() {
+        let wanted = req.source.as_ref();
+        if let Some(s) = item.media_sources.iter().find(|s| wanted.is_none() || s.id.as_ref() == wanted) {
+            req.audio = req.audio.or_else(|| req.choice.audio_index(&s.media_streams));
+            req.subtitle = req.subtitle.or_else(|| req.choice.subtitle_index(&s.media_streams));
+            // The numbers belong to this version of the film.
+            req.source = s.id.clone();
+        }
+    }
     let info = client.playback_info(
         &item.id,
         &PlaybackRequest {
@@ -178,7 +191,10 @@ fn prepare(client: &Client, req: OpenRequest) -> Result<Prepared, String> {
             _ => "The server has no version of this that can be played".into(),
         });
     }
-    let source = info.media_sources.into_iter().next().ok_or("The server has no file for this item")?;
+    let mut source = info.media_sources.into_iter().next().ok_or("The server has no file for this item")?;
+    // Servers don't always echo an explicit choice.
+    source.default_audio_stream_index = req.audio.or(source.default_audio_stream_index);
+    source.default_subtitle_stream_index = req.subtitle.or(source.default_subtitle_stream_index);
     let session = info.play_session_id.unwrap_or_default();
     let direct = !req.force_transcode && (source.supports_direct_play || source.supports_direct_stream);
     let (url, transcoding) = match (&source.transcoding_url, direct) {
@@ -259,6 +275,7 @@ impl Player {
         settings: Settings,
         item: Item,
         start: Option<f64>,
+        choice: TrackChoice,
     ) -> Result<Self, String> {
         let mpv = Mpv::new(window, &mpv_options(&settings), ctx)?;
         // Added as one list entry, because the header itself contains commas.
@@ -275,6 +292,7 @@ impl Player {
             volume,
             muted: false,
             queue: vec![],
+            choice,
             preparing: Load::default(),
             current: None,
             tried_transcoding: false,
@@ -307,6 +325,7 @@ impl Player {
             source: None,
             audio: None,
             subtitle: None,
+            choice: player.choice.clone(),
         });
         Ok(player)
     }
@@ -326,13 +345,10 @@ impl Player {
             sizes.iter().find(|t| t.width >= 300).or(sizes.last()).map(|t| (t.width, (*t).clone()))
         });
 
-        self.mpv.set("start", &format!("{:.3}", p.start));
         let (aid, sid) = if p.transcoding { ("auto".into(), "no".into()) } else { default_tracks(&p.source) };
-        self.mpv.set("aid", &aid);
-        self.mpv.set("sid", &sid);
         self.mpv.set("pause", "no");
         let loaded_before = self.mpv.state().loaded;
-        self.mpv.load(&p.url);
+        self.mpv.load(&p.url, &[("start", &format!("{:.3}", p.start)), ("aid", &aid), ("sid", &sid)]);
 
         self.queue = p.queue;
         self.sheets.clear();
@@ -349,6 +365,28 @@ impl Player {
             reported_start: false,
             opened: Instant::now(),
         });
+    }
+
+    /// What to show on Discord, or `None` before the first frame.
+    pub fn presence(&self) -> Option<Presence> {
+        let cur = self.current.as_ref().filter(|c| c.reported_start)?;
+        let s = self.mpv.state();
+        let span = if s.paused {
+            None
+        } else {
+            Presence::span_at(self.position(s.time), s.duration, s.speed)
+        };
+        Some(Presence {
+            title: cur.item.card_title().to_owned(),
+            subtitle: cur.item.card_subtitle(),
+            music: cur.item.kind == "Audio",
+            span,
+        })
+    }
+
+    /// Whether another item is on its way, so the old status can stay until then.
+    pub fn is_switching(&self) -> bool {
+        self.current.as_ref().is_none_or(|c| !c.reported_start)
     }
 
     /// Reports the end of the current item, if one is playing.
@@ -378,6 +416,7 @@ impl Player {
             source: None,
             audio: None,
             subtitle: None,
+            choice: self.choice.clone(),
         };
         self.request(ctx, req);
         true
@@ -397,6 +436,7 @@ impl Player {
             source: cur.source.id.clone(),
             audio: audio.or(cur.source.default_audio_stream_index),
             subtitle: subtitle.or(cur.source.default_subtitle_stream_index),
+            choice: TrackChoice::default(),
         };
         self.finish_current();
         self.request(ctx, req);

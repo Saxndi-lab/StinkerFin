@@ -11,7 +11,7 @@ use super::widgets::{
     primary_button, progress_bar, row, text_block,
 };
 use super::{Action, Cx};
-use crate::api::{Client, ImageRef, Item, MediaSource};
+use crate::api::{Client, ImageRef, Item, MediaSource, MediaStream, SubtitleChoice, TrackChoice};
 use crate::player::format_time;
 use crate::tasks::Load;
 
@@ -24,6 +24,10 @@ pub struct Detail {
     next_up: Load<Vec<Item>>,
     children: Load<Vec<Item>>,
     similar: Load<Vec<Item>>,
+    /// The episode the Play button starts, with its tracks. Lists leave those out.
+    target: Load<Item>,
+    target_id: Option<String>,
+    choice: TrackChoice,
 }
 
 impl Detail {
@@ -39,6 +43,9 @@ impl Detail {
             next_up: Load::default(),
             children: Load::default(),
             similar,
+            target: Load::default(),
+            target_id: None,
+            choice: TrackChoice::default(),
         };
         page.refresh(ctx, client);
         page
@@ -178,6 +185,7 @@ impl Detail {
                     });
                 }
                 ui.add_space(4.0);
+                self.track_pickers(ui, cx);
                 self.buttons(ui, cx, &item);
                 ui.add_space(4.0);
                 if let Some(t) = item.taglines.first() {
@@ -191,15 +199,64 @@ impl Detail {
         ui.add_space(10.0);
     }
 
+    fn next_episode(&self) -> Option<&Item> {
+        let next = self.next_up.value.as_ref().and_then(|n| n.first());
+        next.or_else(|| self.episodes.value.as_ref().and_then(|e| e.first()))
+    }
+
+    /// Drop-downs for the sound and subtitles to start with.
+    fn track_pickers(&mut self, ui: &mut Ui, cx: &Cx) {
+        if self.item.kind == "Series" {
+            let next = self.next_episode().map(|e| e.id.clone());
+            if next.is_some() && next != self.target_id {
+                self.target_id = next.clone();
+                let (c, id) = (cx.client.clone(), next.unwrap_or_default());
+                self.target.reload(ui.ctx(), move || c.item(&id));
+            }
+            self.target.poll();
+        }
+        let item = if self.item.kind == "Series" { self.target.value.as_ref() } else { Some(&self.item) };
+        let Some(source) = item.filter(|i| i.is_playable() && i.kind != "Audio").and_then(|i| i.media_sources.first())
+        else {
+            return;
+        };
+        let streams = &source.media_streams;
+        let of = |kind: &'static str| streams.iter().filter(move |m| m.kind == kind);
+        let named = |index: Option<i64>| streams.iter().find(|m| Some(m.index) == index).map(track_name);
+
+        ui.horizontal_wrapped(|ui| {
+            if of("Audio").next().is_some() {
+                let current = self.choice.audio_index(streams).or(source.default_audio_stream_index);
+                picker(ui, "audio", icon::WAVEFORM, named(current).unwrap_or_else(|| "Default audio".into()), |ui| {
+                    for m in of("Audio") {
+                        if ui.selectable_label(current == Some(m.index), track_name(m)).clicked() {
+                            self.choice.audio = Some(m.clone());
+                        }
+                    }
+                });
+            }
+            if of("Subtitle").next().is_some() {
+                let current = self.choice.subtitle_index(streams).or(source.default_subtitle_stream_index);
+                let selected = named(current);
+                let off = selected.is_none();
+                picker(ui, "subtitles", icon::SUBTITLES, selected.unwrap_or_else(|| "Subtitles off".into()), |ui| {
+                    if ui.selectable_label(off, "Off").clicked() {
+                        self.choice.subtitle = Some(SubtitleChoice::Off);
+                    }
+                    for m in of("Subtitle") {
+                        if ui.selectable_label(current == Some(m.index), track_name(m)).clicked() {
+                            self.choice.subtitle = Some(SubtitleChoice::Track(Box::new(m.clone())));
+                        }
+                    }
+                });
+            }
+        });
+    }
+
     fn buttons(&self, ui: &mut Ui, cx: &mut Cx, item: &Item) {
         // A show or album plays its next episode or first track.
         let target = match item.kind.as_str() {
-            "Series" => self
-                .next_up
-                .value
-                .as_ref()
-                .and_then(|n| n.first())
-                .or_else(|| self.episodes.value.as_ref().and_then(|e| e.first())),
+            "Series" => self.next_episode(),
             "MusicAlbum" => self.children.value.as_ref().and_then(|c| c.first()),
             _ if item.is_playable() => Some(item),
             _ => None,
@@ -214,14 +271,14 @@ impl Detail {
                     _ => "Play".into(),
                 };
                 if primary_button(ui, icon::PLAY, &label).clicked() {
-                    cx.actions.push(Action::Play(target.clone(), None));
+                    cx.actions.push(Action::Play(target.clone(), None, self.choice.clone()));
                 }
                 if resuming
                     && ui
                         .add(egui::Button::new("Start over").corner_radius(10).min_size(vec2(0.0, 44.0)))
                         .clicked()
                 {
-                    cx.actions.push(Action::Play(target.clone(), Some(0.0)));
+                    cx.actions.push(Action::Play(target.clone(), Some(0.0), self.choice.clone()));
                 }
             }
             let data = &item.user_data;
@@ -269,7 +326,7 @@ impl Detail {
         };
         ui.add_space(6.0);
         for e in episodes {
-            episode_row(ui, cx, e);
+            episode_row(ui, cx, e, &self.choice);
         }
     }
 
@@ -289,7 +346,7 @@ impl Detail {
                 text_block(ui, pos2(rect.min.x + 56.0, y - 9.0), width, 1, font(14.0, Weight::Medium), theme::TEXT, &t.name);
             }
             if response.clicked() {
-                cx.actions.push(Action::Play(t.clone(), Some(0.0)));
+                cx.actions.push(Action::Play(t.clone(), Some(0.0), Default::default()));
             }
         }
     }
@@ -329,6 +386,20 @@ impl Detail {
     }
 }
 
+fn track_name(m: &MediaStream) -> String {
+    let named = m.display_title.clone().or_else(|| m.title.clone()).or_else(|| m.language.clone());
+    named.unwrap_or_else(|| format!("Track {}", m.index))
+}
+
+fn picker(ui: &mut Ui, id: &str, glyph: &str, selected: String, list: impl FnOnce(&mut Ui)) {
+    ui.label(egui::RichText::new(glyph).font(icon_font(18.0, false)).color(theme::MUTED));
+    egui::ComboBox::from_id_salt(id).selected_text(selected).width(250.0).truncate().show_ui(ui, |ui| {
+        // Names can be longer than the closed box.
+        ui.set_min_width(300.0);
+        list(ui);
+    });
+}
+
 /// A full-width clickable row inside the page margins.
 fn list_row(ui: &mut Ui, id: &str, height: f32) -> (egui::Id, Rect, egui::Response) {
     let (outer, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
@@ -341,7 +412,7 @@ fn list_row(ui: &mut Ui, id: &str, height: f32) -> (egui::Id, Rect, egui::Respon
     (id, rect, response)
 }
 
-fn episode_row(ui: &mut Ui, cx: &mut Cx, e: &Item) {
+fn episode_row(ui: &mut Ui, cx: &mut Cx, e: &Item, choice: &TrackChoice) {
     let (id, rect, response) = list_row(ui, &e.id, 118.0);
     if ui.is_rect_visible(rect) {
         let still = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(174.0, 98.0));
@@ -378,7 +449,7 @@ fn episode_row(ui: &mut Ui, cx: &mut Cx, e: &Item) {
     if toggle.clicked() {
         cx.actions.push(Action::Played(e.id.clone(), !played));
     } else if response.clicked() {
-        cx.actions.push(Action::Play(e.clone(), None));
+        cx.actions.push(Action::Play(e.clone(), None, choice.clone()));
     }
 }
 

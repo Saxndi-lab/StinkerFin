@@ -7,8 +7,9 @@ use egui::{Align2, Color32, CursorIcon, Key, PointerButton, Rect, Sense, Ui, vec
 use egui_phosphor::regular as icon;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::api::{Client, Item};
+use crate::api::{Client, Item, TrackChoice};
 use crate::config::Config;
+use crate::discord::Discord;
 use crate::images::Images;
 use crate::player::{Outcome, Player};
 use crate::tasks::{self, Load};
@@ -50,6 +51,7 @@ pub struct App {
     images: Images,
     screen: Screen,
     player: Option<Player>,
+    discord: Discord,
     window: i64,
     toast: Option<(String, f64)>,
 }
@@ -128,11 +130,15 @@ impl App {
         theme::install(ctx);
         ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
         let config = Config::load();
+        let repaint = ctx.clone();
+        let discord = Discord::new(move || repaint.request_repaint());
+        discord.configure(config.settings.discord, &config.settings.discord_app_id);
         let mut app = Self {
             screen: Screen::Login(Box::new(Login::new(ctx, &config.device_id))),
             config,
             images: Images::new(ctx),
             player: None,
+            discord,
             window: native_window(cc),
             toast: None,
         };
@@ -165,10 +171,10 @@ impl App {
         self.screen = Screen::Login(Box::new(Login::new(ctx, &self.config.device_id)));
     }
 
-    fn play(&mut self, ctx: &egui::Context, item: Item, start: Option<f64>) {
+    fn play(&mut self, ctx: &egui::Context, item: Item, start: Option<f64>, choice: TrackChoice) {
         let Screen::Main(main) = &self.screen else { return };
         let client = main.client.clone();
-        match Player::open(ctx, self.window, client, self.config.settings.clone(), item, start) {
+        match Player::open(ctx, self.window, client, self.config.settings.clone(), item, start, choice) {
             Ok(p) => {
                 ctx.memory_mut(|m| m.stop_text_input());
                 self.player = Some(p);
@@ -204,7 +210,7 @@ impl App {
                 let page = Detail::new(ctx, &main.client, item);
                 main.push(Page::Detail(Box::new(page)));
             }
-            Action::Play(item, start) => self.play(ctx, item, start),
+            Action::Play(item, start, choice) => self.play(ctx, item, start, choice),
             Action::Favorite(id, on) => {
                 let c = main.client.clone();
                 main.changes.push(Load::start(ctx, move || c.set_favorite(&id, on)));
@@ -213,7 +219,11 @@ impl App {
                 let c = main.client.clone();
                 main.changes.push(Load::start(ctx, move || c.set_played(&id, on)));
             }
-            Action::SaveSettings => self.config.save(),
+            Action::SaveSettings => {
+                let s = &self.config.settings;
+                self.discord.configure(s.discord, &s.discord_app_id);
+                self.config.save();
+            }
             Action::SignOut => self.sign_out(ctx, true),
         }
     }
@@ -276,6 +286,7 @@ impl App {
             client: &main.client,
             images: &mut self.images,
             settings: &mut self.config.settings,
+            discord: self.discord.status(),
             actions: vec![],
         };
         let deep = main.stack.len() > 2;
@@ -422,7 +433,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let outcome = match &mut self.player {
             Some(p) => p.tick(ctx),
-            None => return,
+            None => Outcome::Continue,
         };
         match outcome {
             Outcome::Continue => {}
@@ -431,6 +442,11 @@ impl eframe::App for App {
                 self.stop_player(ctx, false);
                 self.show_toast(ctx, e);
             }
+        }
+        match &self.player {
+            Some(p) if p.is_switching() => {}
+            Some(p) => self.discord.show(p.presence()),
+            None => self.discord.show(None),
         }
     }
 

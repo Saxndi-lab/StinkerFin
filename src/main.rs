@@ -5,6 +5,7 @@ mod api;
 mod app;
 mod ass;
 mod config;
+mod discord;
 mod images;
 mod mpv;
 mod player;

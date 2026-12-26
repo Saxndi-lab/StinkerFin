@@ -144,6 +144,57 @@ pub struct MediaSource {
     pub live_stream_id: Option<String>,
 }
 
+/// Tracks picked before playback starts. They are kept as descriptions rather than
+/// numbers, so a choice also carries over to the next episodes.
+#[derive(Clone, Debug, Default)]
+pub struct TrackChoice {
+    /// `None` leaves the choice to the server's language settings.
+    pub audio: Option<MediaStream>,
+    pub subtitle: Option<SubtitleChoice>,
+}
+
+#[derive(Clone, Debug)]
+pub enum SubtitleChoice {
+    Off,
+    Track(Box<MediaStream>),
+}
+
+impl TrackChoice {
+    pub fn is_empty(&self) -> bool {
+        self.audio.is_none() && self.subtitle.is_none()
+    }
+
+    pub fn audio_index(&self, streams: &[MediaStream]) -> Option<i64> {
+        best_match(streams, self.audio.as_ref()?)
+    }
+
+    /// -1 is Jellyfin's number for "no subtitles".
+    pub fn subtitle_index(&self, streams: &[MediaStream]) -> Option<i64> {
+        match self.subtitle.as_ref()? {
+            SubtitleChoice::Off => Some(-1),
+            SubtitleChoice::Track(t) => best_match(streams, t),
+        }
+    }
+}
+
+/// The track most like `wanted`: always the same kind and language, then the
+/// same name, then the same position and codec.
+fn best_match(streams: &[MediaStream], wanted: &MediaStream) -> Option<i64> {
+    let score = |m: &MediaStream| {
+        8 * (m.display_title == wanted.display_title) as u8
+            + 4 * (m.title == wanted.title) as u8
+            + 2 * (m.index == wanted.index) as u8
+            + (m.codec == wanted.codec) as u8
+    };
+    streams
+        .iter()
+        .filter(|m| m.kind == wanted.kind && m.language == wanted.language)
+        // `rev`, because max_by_key returns the last of equals.
+        .rev()
+        .max_by_key(|m| score(m))
+        .map(|m| m.index)
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Item {
@@ -927,6 +978,34 @@ mod tests {
         assert!(!is_exposed("http://10.0.0.2:8096"));
         assert!(!is_exposed("http://nas:8096/jf"));
         assert!(!is_exposed("https://media.example.com"));
+    }
+
+    #[test]
+    fn track_choice_carries_over_to_another_episode() {
+        let track = |kind: &str, index, lang: &str, title: &str| MediaStream {
+            kind: kind.into(),
+            index,
+            language: Some(lang.into()),
+            title: Some(title.into()),
+            ..Default::default()
+        };
+        let choice = TrackChoice {
+            audio: Some(track("Audio", 2, "ger", "")),
+            subtitle: Some(SubtitleChoice::Track(Box::new(track("Subtitle", 4, "eng", "Signs")))),
+        };
+        // The next episode has its tracks in a different order.
+        let next = [
+            track("Audio", 1, "ger", ""),
+            track("Audio", 2, "eng", ""),
+            track("Subtitle", 3, "eng", "Signs"),
+            track("Subtitle", 4, "eng", "Full"),
+        ];
+        assert_eq!(choice.audio_index(&next), Some(1));
+        assert_eq!(choice.subtitle_index(&next), Some(3));
+        // Without a track in that language the server decides.
+        assert_eq!(choice.audio_index(&next[1..]), None);
+        let off = TrackChoice { subtitle: Some(SubtitleChoice::Off), ..Default::default() };
+        assert_eq!((off.audio_index(&next), off.subtitle_index(&next)), (None, Some(-1)));
     }
 
     #[test]

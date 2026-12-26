@@ -5,7 +5,7 @@ A fast, native [Jellyfin](https://jellyfin.org) client for Windows 11, written i
 - **Plays the original file.** Video goes through libmpv with FFmpeg, so HEVC, AV1, VP9, H.264, MPEG-2, VC-1, Dolby and DTS audio, and ASS, PGS and SRT subtitles play without the server converting them. If a file won't open, the app asks the server to convert it.
 - **Hardware decoding, HDR and Dolby Vision** through mpv's Direct3D 11 output.
 - **Light on resources.** The interface is drawn by the graphics card, only redraws when something changes, and lays out only what is on screen.
-- Continue watching, next up, resume, favorites, search, filters, seasons and episodes, collections, music albums, seek previews, chapters, skip intro and credits, automatic next episode, Quick Connect, and server discovery.
+- Continue watching, next up, resume, favorites, search, filters, seasons and episodes, collections, music albums, seek previews, chapters, audio and subtitle choice before playing, skip intro and credits, automatic next episode, Discord status, Quick Connect, and server discovery.
 
 Not supported yet: live TV, photos, books, offline downloads, and SyncPlay.
 
@@ -22,6 +22,14 @@ Not supported yet: live TV, photos, books, offline downloads, and SyncPlay.
 | I | Playback details |
 | Esc | Close menu, leave full screen, stop |
 | Ctrl+F, F5 | Search, reload (while browsing) |
+
+## Discord status
+
+1. Create an application named Tidefin at <https://discord.com/developers/applications>. Friends see "Watching" and this name.
+2. Copy its Application ID into Settings > Discord and switch on "Show what I'm watching".
+3. Keep the Discord desktop app running, with activity sharing on in its Activity Privacy settings.
+
+Only the title, episode and time are shared. Posters are left out, because showing them would reveal your server's address.
 
 ## Building
 
@@ -43,6 +51,7 @@ packaging/build.sh      # writes dist/Tidefin-Setup-<version>.exe
 | `src/mpv.rs` | libmpv bindings and event thread |
 | `src/player.rs` | Playback session, controls, progress reports |
 | `src/ass.rs` | Draws the controls as vector shapes inside mpv |
+| `src/discord.rs` | Discord status over the local pipe |
 | `src/images.rs` | Artwork loading, disk cache, texture budget |
 | `src/app.rs`, `src/ui/` | Navigation and pages |
 

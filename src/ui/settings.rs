@@ -3,6 +3,7 @@ use egui::{ScrollArea, Ui};
 use super::theme::{self, Weight, font};
 use super::widgets::{PAGE_MARGIN, section_title};
 use super::{Action, Cx};
+use crate::discord::{Status, is_app_id};
 
 const BITRATES: [(i64, &str); 7] = [
     (0, "Original quality"),
@@ -73,6 +74,7 @@ pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str) {
                     );
                 });
             });
+            section(ui, "Discord", |ui| discord(ui, cx));
             section(ui, "Account", |ui| {
                 setting(ui, user, server, |ui| {
                     if ui.button("Sign out").clicked() {
@@ -87,6 +89,39 @@ pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str) {
     if *cx.settings != before {
         cx.actions.push(Action::SaveSettings);
     }
+}
+
+fn discord(ui: &mut Ui, cx: &mut Cx) {
+    toggle(
+        ui,
+        &mut cx.settings.discord,
+        "Show what I'm watching",
+        "Friends see the title and how far in you are. Needs the Discord desktop app.",
+    );
+    if !cx.settings.discord {
+        return;
+    }
+    setting(ui, "Application ID", "Discord requires one for any app that sets a status. It's free.", |ui| {
+        let id = &mut cx.settings.discord_app_id;
+        let edit = egui::TextEdit::singleline(id).hint_text("17 to 20 digits").desired_width(190.0);
+        if ui.add(edit.margin(egui::Margin::symmetric(12, 9))).changed() {
+            id.retain(|c| c.is_ascii_digit());
+        }
+    });
+    let id = &cx.settings.discord_app_id;
+    let (color, text) = match &cx.discord {
+        _ if id.is_empty() => (
+            theme::MUTED,
+            "Create an application named Tidefin on the page below, then paste its Application ID here.".to_owned(),
+        ),
+        _ if !is_app_id(id) => (theme::WARN, "That ID isn't complete.".to_owned()),
+        Status::Connected => (theme::ACCENT, "Connected to Discord".to_owned()),
+        Status::Rejected(why) => (theme::DANGER, format!("Discord didn't accept this ID: {why}")),
+        Status::Off | Status::Searching => (theme::MUTED, "Looking for the Discord app…".to_owned()),
+    };
+    ui.colored_label(color, text);
+    ui.hyperlink("https://discord.com/developers/applications");
+    ui.add_space(4.0);
 }
 
 fn section(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {

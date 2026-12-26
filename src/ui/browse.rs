@@ -125,7 +125,7 @@ fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item) {
                     None => "Play".into(),
                 };
                 if primary_button(ui, icon::PLAY, &label).clicked() {
-                    cx.actions.push(Action::Play(item.clone(), None));
+                    cx.actions.push(Action::Play(item.clone(), None, Default::default()));
                 }
             }
             let more = egui::Button::new("Details").corner_radius(10).min_size(vec2(0.0, 44.0));

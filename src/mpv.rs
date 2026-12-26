@@ -41,6 +41,7 @@ struct EventEndFile {
 }
 
 struct Api {
+    client_api_version: unsafe extern "C" fn() -> std::ffi::c_ulong,
     create: unsafe extern "C" fn() -> Handle,
     initialize: unsafe extern "C" fn(Handle) -> c_int,
     terminate_destroy: unsafe extern "C" fn(Handle),
@@ -93,6 +94,7 @@ fn load_api() -> Result<Api, String> {
 unsafe fn bind(lib: libloading::Library) -> Result<Api, libloading::Error> {
     unsafe {
         Ok(Api {
+            client_api_version: *lib.get(b"mpv_client_api_version\0")?,
             create: *lib.get(b"mpv_create\0")?,
             initialize: *lib.get(b"mpv_initialize\0")?,
             terminate_destroy: *lib.get(b"mpv_terminate_destroy\0")?,
@@ -268,14 +270,24 @@ impl Mpv {
         self.command(&["set", name, value]);
     }
 
-    /// Forgets the previous file's state and opens `url`.
-    pub fn load(&self, url: &str) {
+    /// Forgets the previous file's state and opens `url` with options for this file
+    /// only. Setting them beforehand would change the file still playing, and mpv
+    /// drops such changes when the next one starts. Values must not contain commas.
+    pub fn load(&self, url: &str, options: &[(&str, &str)]) {
         {
             let mut s = self.state();
             let (loaded, speed) = (s.loaded, s.speed);
             *s = State { loaded, speed, ..Default::default() };
         }
-        self.command(&["loadfile", url, "replace"]);
+        let options: Vec<String> = options.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let options = options.join(",");
+        // mpv 0.38 (client API 2.3) put a playlist index before the options.
+        // SAFETY: takes no arguments and has no preconditions.
+        if unsafe { (self.api.client_api_version)() } >= (2 << 16 | 3) {
+            self.command(&["loadfile", url, "replace", "-1", &options]);
+        } else {
+            self.command(&["loadfile", url, "replace", &options]);
+        }
     }
 
     /// Lets mouse and keyboard input fall through mpv's window to the app.

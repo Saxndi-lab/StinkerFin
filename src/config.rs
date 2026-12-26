@@ -18,6 +18,9 @@ pub struct Settings {
     pub max_bitrate: i64,
     pub volume: f64,
     pub subtitle_scale: f32,
+    pub discord: bool,
+    /// The user's own Discord application, which gives the status its name.
+    pub discord_app_id: String,
 }
 
 impl Default for Settings {
@@ -31,6 +34,8 @@ impl Default for Settings {
             max_bitrate: 0,
             volume: 100.0,
             subtitle_scale: 1.0,
+            discord: false,
+            discord_app_id: String::new(),
         }
     }
 }
