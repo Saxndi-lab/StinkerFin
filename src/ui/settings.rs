@@ -5,16 +5,6 @@ use super::widgets::{PAGE_MARGIN, section_title};
 use super::{Action, Cx};
 use crate::discord::{Status, is_app_id};
 
-const BITRATES: [(i64, &str); 7] = [
-    (0, "Original quality"),
-    (80_000_000, "80 Mbit/s"),
-    (40_000_000, "40 Mbit/s"),
-    (20_000_000, "20 Mbit/s"),
-    (10_000_000, "10 Mbit/s"),
-    (4_000_000, "4 Mbit/s"),
-    (2_000_000, "2 Mbit/s"),
-];
-
 pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str) {
     let before = cx.settings.clone();
     ScrollArea::vertical().id_salt("settings").auto_shrink(false).show(ui, |ui| {
@@ -36,14 +26,6 @@ pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str) {
                     "HDR output",
                     "Sends HDR to the screen when HDR is on in Windows. Otherwise HDR is converted to SDR.",
                 );
-                setting(ui, "Streaming quality", "Below original quality, the server converts the video.", |ui| {
-                    let current = BITRATES.iter().find(|b| b.0 == cx.settings.max_bitrate).unwrap_or(&BITRATES[0]);
-                    egui::ComboBox::from_id_salt("bitrate").selected_text(current.1).width(170.0).show_ui(ui, |ui| {
-                        for (rate, label) in BITRATES {
-                            ui.selectable_value(&mut cx.settings.max_bitrate, rate, label);
-                        }
-                    });
-                });
             });
             section(ui, "Audio", |ui| {
                 toggle(

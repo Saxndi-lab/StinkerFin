@@ -186,6 +186,7 @@ impl App {
     fn stop_player(&mut self, ctx: &egui::Context, exiting: bool) {
         let Some(player) = self.player.take() else { return };
         self.config.settings.volume = player.volume;
+        self.config.settings.max_bitrate = player.max_bitrate();
         self.config.save();
         let reported = player.close(ctx);
         if exiting {

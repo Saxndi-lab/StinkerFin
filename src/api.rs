@@ -860,6 +860,8 @@ fn device_profile(max_bitrate: i64) -> Value {
             .iter()
             .map(|f| json!({"Format": f, "Method": "External"})),
     );
+    // Converted video comes in MPEG-TS pieces, not MP4: FFmpeg finds no video or sound
+    // after jumping within a stream made of MP4 pieces, so it could only start at 0:00.
     json!({
         "Name": APP_NAME,
         "MaxStreamingBitrate": max_bitrate,
@@ -868,8 +870,8 @@ fn device_profile(max_bitrate: i64) -> Value {
         "DirectPlayProfiles": [{"Type": "Video"}, {"Type": "Audio"}],
         "TranscodingProfiles": [
             {
-                "Type": "Video", "Context": "Streaming", "Protocol": "hls", "Container": "mp4",
-                "VideoCodec": "hevc,h264,av1", "AudioCodec": "aac,ac3,eac3,opus,flac",
+                "Type": "Video", "Context": "Streaming", "Protocol": "hls", "Container": "ts",
+                "VideoCodec": "h264,hevc", "AudioCodec": "aac,ac3,eac3",
                 "MaxAudioChannels": "8", "MinSegments": 1, "BreakOnNonKeyFrames": false
             },
             {

@@ -14,7 +14,8 @@ pub struct Settings {
     pub audio_passthrough: bool,
     pub audio_exclusive: bool,
     pub autoplay_next: bool,
-    /// Streaming limit in bits per second; 0 plays the original file.
+    /// Streaming limit in bits per second, chosen in the player and kept for the
+    /// next video. 0 plays the original file.
     pub max_bitrate: i64,
     pub volume: f64,
     pub subtitle_scale: f32,

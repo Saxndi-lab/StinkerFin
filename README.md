@@ -17,7 +17,7 @@ Not supported yet: live TV, photos, books, offline downloads, and SyncPlay.
 | ← → / J L | Skip 10 s / 30 s |
 | ↑ ↓, M | Volume, mute |
 | F, F11 | Full screen |
-| A, C | Audio and subtitle menus |
+| A, C, Q | Audio, subtitle and quality menus |
 | S, N | Skip intro, next episode |
 | I | Playback details |
 | Esc | Close menu, leave full screen, stop |

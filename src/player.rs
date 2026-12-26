@@ -12,7 +12,8 @@ use egui_phosphor::regular as icon;
 use serde_json::{Value, json};
 
 use crate::api::{
-    Client, Item, MediaSource, PlaybackRequest, Segment, TrackChoice, Trickplay, secs_to_ticks, ticks_to_secs,
+    Client, Item, MediaSource, MediaStream, PlaybackRequest, Segment, TrackChoice, Trickplay, secs_to_ticks,
+    ticks_to_secs,
 };
 use crate::ass::{Align, Canvas, WHITE, ellipsize, rect};
 use crate::config::Settings;
@@ -24,6 +25,15 @@ const ACCENT: u32 = 0x9D7BFF;
 const PANEL: u32 = 0x14161D;
 const HIDE_AFTER: f64 = 2.8;
 const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+const QUALITIES: [(i64, &str); 7] = [
+    (0, "Original"),
+    (80_000_000, "80 Mbit/s"),
+    (40_000_000, "40 Mbit/s"),
+    (20_000_000, "20 Mbit/s"),
+    (10_000_000, "10 Mbit/s"),
+    (4_000_000, "4 Mbit/s"),
+    (2_000_000, "2 Mbit/s"),
+];
 /// Generous, because a server may need a while to start converting a file.
 const START_LIMIT: Duration = Duration::from_secs(45);
 const UNLIMITED: i64 = 1_000_000_000;
@@ -58,6 +68,7 @@ enum Menu {
     Audio,
     Subtitles,
     Speed,
+    Quality,
 }
 
 pub enum Outcome {
@@ -384,6 +395,11 @@ impl Player {
         })
     }
 
+    /// The streaming limit in use, which the quality menu may have changed.
+    pub fn max_bitrate(&self) -> i64 {
+        self.settings.max_bitrate
+    }
+
     /// Whether another item is on its way, so the old status can stay until then.
     pub fn is_switching(&self) -> bool {
         self.current.as_ref().is_none_or(|c| !c.reported_start)
@@ -427,6 +443,7 @@ impl Player {
     fn restart(&mut self, ctx: &egui::Context, transcode: bool, audio: Option<i64>, subtitle: Option<i64>) {
         let Some(cur) = &self.current else { return };
         let position = self.mpv.state().time;
+        let (audio_now, subtitle_now) = selected_streams(&cur.source, cur.transcoding, &self.mpv.state().tracks);
         let req = OpenRequest {
             item: cur.item.clone(),
             queue: Some(self.queue.clone()),
@@ -434,8 +451,8 @@ impl Player {
             max_bitrate: self.settings.max_bitrate,
             force_transcode: transcode,
             source: cur.source.id.clone(),
-            audio: audio.or(cur.source.default_audio_stream_index),
-            subtitle: subtitle.or(cur.source.default_subtitle_stream_index),
+            audio: audio.or(audio_now),
+            subtitle: subtitle.or(subtitle_now),
             choice: TrackChoice::default(),
         };
         self.finish_current();
@@ -461,6 +478,13 @@ impl Player {
         if let Some(cur) = &mut self.current {
             if s.loaded != cur.subs_added_for && s.ended.is_none() {
                 cur.subs_added_for = s.loaded;
+                if !cur.transcoding {
+                    // mpv ignores the tracks given with a file if one was switched by hand
+                    // in the file before and the two files differ in their tracks.
+                    let (aid, sid) = default_tracks(&cur.source);
+                    self.mpv.set("aid", &aid);
+                    self.mpv.set("sid", &sid);
+                }
                 add_external_subtitles(&self.mpv, &self.client, cur);
             }
             if s.started && !cur.reported_start {
@@ -548,14 +572,58 @@ fn default_tracks(source: &MediaSource) -> (String, String) {
     )
 }
 
-fn add_external_subtitles(mpv: &Mpv, client: &Client, cur: &Current) {
-    for m in &cur.source.media_streams {
+/// The server's numbers for the tracks that are on now, which the user may have
+/// changed since the start. The reverse of `default_tracks`.
+fn selected_streams(source: &MediaSource, transcoding: bool, tracks: &[Track]) -> (Option<i64>, Option<i64>) {
+    let (audio, subtitle) = (source.default_audio_stream_index, source.default_subtitle_stream_index);
+    if tracks.is_empty() {
+        return (audio, subtitle);
+    }
+    let embedded = |mpv_kind: &str, kind: &str| {
+        let n = tracks.iter().filter(|t| t.kind == mpv_kind && !t.external).position(|t| t.selected)?;
+        source.media_streams.iter().filter(|m| m.kind == kind && !m.is_external).nth(n).map(|m| m.index)
+    };
+    // A converted stream only carries the audio track that was asked for.
+    let audio = if transcoding { audio } else { embedded("audio", "Audio").or(audio) };
+    let subtitle = match tracks.iter().find(|t| t.kind == "sub" && t.selected) {
+        Some(t) if t.external => external_subtitles(source, transcoding)
+            .find(|(m, _)| Some(external_title(m)) == t.title.as_deref())
+            .map(|(m, _)| m.index),
+        Some(_) => embedded("sub", "Subtitle"),
+        None if burned_in(source, transcoding) => subtitle,
+        None => Some(-1),
+    };
+    (audio, subtitle)
+}
+
+/// Whether the server is drawing the chosen subtitles into the picture.
+fn burned_in(source: &MediaSource, transcoding: bool) -> bool {
+    transcoding
+        && source.media_streams.iter().any(|m| {
+            m.kind == "Subtitle"
+                && Some(m.index) == source.default_subtitle_stream_index
+                && m.delivery_method.as_deref() == Some("Encode")
+        })
+}
+
+/// Subtitles that arrive as files of their own, with their addresses.
+fn external_subtitles(source: &MediaSource, transcoding: bool) -> impl Iterator<Item = (&MediaStream, &str)> {
+    source.media_streams.iter().filter(|m| m.kind == "Subtitle").filter_map(move |m| {
         // While transcoding, embedded text subtitles are delivered separately too.
-        let wanted = m.is_external || (cur.transcoding && m.delivery_method.as_deref() == Some("External"));
-        let (true, "Subtitle", Some(url)) = (wanted, m.kind.as_str(), &m.delivery_url) else { continue };
+        let wanted = m.is_external || (transcoding && m.delivery_method.as_deref() == Some("External"));
+        Some((m, m.delivery_url.as_deref().filter(|_| wanted)?))
+    })
+}
+
+fn external_title(m: &MediaStream) -> &str {
+    m.display_title.as_deref().or(m.title.as_deref()).unwrap_or("External")
+}
+
+fn add_external_subtitles(mpv: &Mpv, client: &Client, cur: &Current) {
+    for (m, url) in external_subtitles(&cur.source, cur.transcoding) {
         let flag = if Some(m.index) == cur.source.default_subtitle_stream_index { "select" } else { "auto" };
-        let title = m.display_title.as_deref().or(m.title.as_deref()).unwrap_or("External");
-        mpv.command(&["sub-add", &client.absolute(url), flag, title, m.language.as_deref().unwrap_or("")]);
+        let language = m.language.as_deref().unwrap_or("");
+        mpv.command(&["sub-add", &client.absolute(url), flag, external_title(m), language]);
     }
 }
 
@@ -587,12 +655,18 @@ enum MenuAction {
     Set(&'static str, String),
     ServerAudio(i64),
     ServerSubtitle(i64),
+    Quality(i64),
 }
 
 pub fn format_time(secs: f64) -> String {
     let t = secs.max(0.0) as u64;
     let (h, m, s) = (t / 3600, t / 60 % 60, t % 60);
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+fn format_bitrate(bits: i64) -> String {
+    let mbit = bits as f64 / 1e6;
+    if mbit < 9.95 { format!("{mbit:.1} Mbit/s") } else { format!("{mbit:.0} Mbit/s") }
 }
 
 impl Player {
@@ -685,6 +759,7 @@ impl Player {
                 Key::I => self.show_stats = !self.show_stats,
                 Key::A => self.toggle_menu(Menu::Audio),
                 Key::C => self.toggle_menu(Menu::Subtitles),
+                Key::Q => self.toggle_menu(Menu::Quality),
                 Key::N => {
                     self.play_next(ctx);
                 }
@@ -934,6 +1009,7 @@ impl Player {
             (0, fs, false),
             (1, icon::INFO, self.show_stats),
             (2, icon::GAUGE, self.menu == Some(Menu::Speed) || s.speed != 1.0),
+            (5, icon::SLIDERS_HORIZONTAL, self.menu == Some(Menu::Quality) || self.settings.max_bitrate > 0),
             (3, icon::SUBTITLES, self.menu == Some(Menu::Subtitles)),
             (4, icon::WAVEFORM, self.menu == Some(Menu::Audio)),
         ] {
@@ -948,6 +1024,7 @@ impl Player {
             Some(2) => self.toggle_menu(Menu::Speed),
             Some(3) => self.toggle_menu(Menu::Subtitles),
             Some(4) => self.toggle_menu(Menu::Audio),
+            Some(5) => self.toggle_menu(Menu::Quality),
             _ => {}
         }
 
@@ -1125,6 +1202,20 @@ impl Player {
                     action: MenuAction::Set("speed", v.to_string()),
                 })
                 .collect(),
+            Menu::Quality => QUALITIES
+                .iter()
+                .map(|&(rate, name)| MenuRow {
+                    label: match cur.source.bitrate {
+                        Some(file) if rate == 0 && file > 0 => {
+                            format!("{name} ({})", format_bitrate(file))
+                        }
+                        _ => name.into(),
+                    },
+                    detail: String::new(),
+                    selected: rate == self.settings.max_bitrate,
+                    action: MenuAction::Quality(rate),
+                })
+                .collect(),
             // A transcoded stream carries one audio track, so the server's list is used.
             Menu::Audio if cur.transcoding => cur
                 .source
@@ -1140,12 +1231,13 @@ impl Player {
                 .collect(),
             Menu::Audio => self.track_rows(cur, s, "audio", "Audio", "aid"),
             Menu::Subtitles => {
-                let any = s.tracks.iter().any(|t| t.kind == "sub" && t.selected);
+                let burned = burned_in(&cur.source, cur.transcoding);
+                let any = burned || s.tracks.iter().any(|t| t.kind == "sub" && t.selected);
                 let mut rows = vec![MenuRow {
                     label: "Off".into(),
                     detail: String::new(),
                     selected: !any,
-                    action: MenuAction::Set("sid", "no".into()),
+                    action: if burned { MenuAction::ServerSubtitle(-1) } else { MenuAction::Set("sid", "no".into()) },
                 }];
                 rows.extend(self.track_rows(cur, s, "sub", "Subtitle", "sid"));
                 if cur.transcoding {
@@ -1158,7 +1250,7 @@ impl Player {
                             .map(|m| MenuRow {
                                 label: m.display_title.clone().unwrap_or_default(),
                                 detail: String::new(),
-                                selected: false,
+                                selected: burned && Some(m.index) == cur.source.default_subtitle_stream_index,
                                 action: MenuAction::ServerSubtitle(m.index),
                             }),
                     );
@@ -1206,7 +1298,11 @@ impl Player {
         let bottom = size.y - 28.0 * k - 14.0 * k - 66.0 * k;
         let room = ((bottom - 70.0 * k) / (Self::MENU_ROW * k)) as usize;
         let rows = self.menu_rows(menu, s).len().clamp(1, room.clamp(2, 10));
-        let width = if menu == Menu::Speed { 170.0 } else { 380.0 } * k;
+        let width = match menu {
+            Menu::Speed => 170.0,
+            Menu::Quality => 230.0,
+            Menu::Audio | Menu::Subtitles => 380.0,
+        } * k;
         let height = (rows as f32 * Self::MENU_ROW + 16.0) * k;
         rect(size.x - 28.0 * k - width, bottom - height, width, height)
     }
@@ -1272,6 +1368,12 @@ impl Player {
                 MenuAction::Set(name, value) => self.mpv.set(name, &value),
                 MenuAction::ServerAudio(i) => self.restart(ctx, true, Some(i), None),
                 MenuAction::ServerSubtitle(i) => self.restart(ctx, true, None, Some(i)),
+                MenuAction::Quality(rate) if rate != self.settings.max_bitrate => {
+                    self.settings.max_bitrate = rate;
+                    // A file that didn't open as it is needs converting at any quality.
+                    self.restart(ctx, self.tried_transcoding, None, None);
+                }
+                MenuAction::Quality(_) => {}
             }
         }
     }
@@ -1378,7 +1480,6 @@ fn draw_spinner(c: &mut Canvas, center: Pos2, radius: f32, now: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::MediaStream;
 
     fn stream(kind: &str, index: i64, is_external: bool) -> MediaStream {
         MediaStream { kind: kind.into(), index, is_external, ..Default::default() }
@@ -1405,6 +1506,54 @@ mod tests {
         assert_eq!(default_tracks(&source).1, "no");
         source.default_subtitle_stream_index = Some(-1);
         assert_eq!(default_tracks(&source).1, "no");
+    }
+
+    #[test]
+    fn tracks_changed_while_playing_map_back_to_the_server() {
+        let named = |index, is_external: bool, name: &str| MediaStream {
+            display_title: Some(name.into()),
+            delivery_method: Some("External".into()),
+            delivery_url: Some("/x".into()),
+            ..stream("Subtitle", index, is_external)
+        };
+        let source = MediaSource {
+            media_streams: vec![
+                named(0, true, "Signs"),
+                stream("Video", 1, false),
+                stream("Audio", 2, false),
+                stream("Audio", 3, false),
+                named(4, false, "English"),
+            ],
+            default_audio_stream_index: Some(2),
+            default_subtitle_stream_index: Some(4),
+            ..Default::default()
+        };
+        let track = |kind: &str, title: &str, external, selected| Track {
+            kind: kind.into(),
+            title: Some(title.into()),
+            external,
+            selected,
+            ..Default::default()
+        };
+        // Before the file is open, what was asked for still counts.
+        assert_eq!(selected_streams(&source, false, &[]), (Some(2), Some(4)));
+
+        let mut tracks = vec![
+            track("video", "", false, true),
+            track("audio", "", false, false),
+            track("audio", "", false, true),
+            track("sub", "", false, true),
+            track("sub", "Signs", true, false),
+        ];
+        assert_eq!(selected_streams(&source, false, &tracks), (Some(3), Some(4)));
+        tracks[3].selected = false;
+        assert_eq!(selected_streams(&source, false, &tracks), (Some(3), Some(-1)));
+        tracks[4].selected = true;
+        assert_eq!(selected_streams(&source, false, &tracks), (Some(3), Some(0)));
+
+        // Converted: one audio track, and every subtitle as a separate file.
+        let tracks = [track("audio", "", false, true), track("sub", "English", true, true)];
+        assert_eq!(selected_streams(&source, true, &tracks), (Some(2), Some(4)));
     }
 
     #[test]
