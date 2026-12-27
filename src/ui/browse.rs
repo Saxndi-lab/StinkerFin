@@ -8,11 +8,11 @@ use egui_phosphor::regular as icon;
 
 use super::theme::{self, Weight, font};
 use super::widgets::{
-    CARD_TEXT, CardShape, PAGE_MARGIN, card, card_row, cover_image, error_notice, gradient, icon_text, notice,
+    CARD_TEXT, CardShape, PAGE_MARGIN, card, card_row, cover_image, error_notice, gradient, icon_button, icon_text, notice,
     placeholder_icon, primary_button, skeleton_row, text_block,
 };
 use super::{Action, Cx, look, requests};
-use crate::api::{Client, Item, ItemList, LibraryQuery, SortBy};
+use crate::api::{Client, Ideas, Item, ItemList, LibraryQuery, SortBy};
 use crate::config::Banner;
 use crate::player::format_time;
 use crate::seerr::{Availability, Title};
@@ -28,11 +28,15 @@ pub struct Home {
     suggestions: Load<Vec<Item>>,
     /// The suggestion on show. It stays when the list around it changes.
     suggested: Option<String>,
+    ideas: Load<Ideas>,
     unsaved: bool,
 }
 
 const RESUME: &str = "resume";
 const NEXT_UP: &str = "next-up";
+const BECAUSE: &str = "because";
+const GENRES: &str = "genres";
+const BEST: &str = "best";
 
 impl Home {
     pub fn load(&mut self, ctx: &egui::Context, client: &Arc<Client>, views: &[Item]) {
@@ -46,6 +50,8 @@ impl Home {
             let left = if old.is_empty() { vec![] } else { c.still_unwatched(&old)? };
             if left.is_empty() { c.suggestions() } else { Ok(left) }
         });
+        let (c, old) = (client.clone(), self.ideas.value.clone());
+        self.ideas.reload(ctx, move || c.ideas(old));
         self.load_latest(ctx, client, views);
     }
 
@@ -64,6 +70,7 @@ impl Home {
         self.resume.poll();
         self.next_up.poll();
         self.suggestions.poll();
+        self.ideas.poll();
         for (_, l) in &mut self.latest {
             l.poll();
         }
@@ -76,8 +83,15 @@ impl Home {
             return;
         }
         let corner = ui.max_rect().right_top();
-        let mut rows =
-            vec![(RESUME.to_owned(), "Continue watching".to_owned()), (NEXT_UP.to_owned(), "Next up".to_owned())];
+        let mut rows = [
+            (RESUME, "Continue watching"),
+            (NEXT_UP, "Next up"),
+            (BECAUSE, "Because you watched…"),
+            (GENRES, "Your favorite genres"),
+            (BEST, "Top rated, not seen yet"),
+        ]
+        .map(|(id, name)| (id.to_owned(), name.to_owned()))
+        .to_vec();
         rows.extend(self.latest.iter().map(|(v, _)| (v.id.clone(), format!("New in {}", v.name))));
 
         let page = ScrollArea::vertical().id_salt("home").auto_shrink(false).show(ui, |ui| {
@@ -97,6 +111,22 @@ impl Home {
 
     fn row(&self, ui: &mut Ui, cx: &mut Cx, id: &str) {
         let size = cx.settings.look.card_size;
+        if let Some(ideas) = &self.ideas.value {
+            match id {
+                BECAUSE => {
+                    for (name, items) in &ideas.because {
+                        card_row(ui, cx, &format!("Because you watched {name}"), items, None);
+                    }
+                }
+                GENRES => {
+                    for (genre, items) in &ideas.genres {
+                        card_row(ui, cx, &format!("More {genre}"), items, None);
+                    }
+                }
+                BEST => card_row(ui, cx, "Top rated, not seen yet", &ideas.best, None),
+                _ => {}
+            }
+        }
         let (title, load, shape) = match id {
             RESUME => ("Continue watching".to_owned(), &self.resume, Some(CardShape::Landscape)),
             NEXT_UP => ("Next up".to_owned(), &self.next_up, Some(CardShape::Landscape)),
@@ -121,8 +151,14 @@ impl Home {
             Banner::Off => return false,
             Banner::Suggestion if !ideas.is_empty() => {
                 let shown = self.suggested.as_ref().and_then(|id| ideas.iter().position(|i| i.id == *id)).unwrap_or(0);
-                if hero(ui, cx, &ideas[shown], Some("Suggested for you")) {
-                    self.suggested = Some(ideas[(shown + 1) % ideas.len()].id.clone());
+                // The neighbours load ahead, so clicking through is instant.
+                let around = [(shown + 1) % ideas.len(), (shown + ideas.len() - 1) % ideas.len()];
+                let width = ui.available_width() * ui.ctx().pixels_per_point();
+                for backdrop in around.iter().filter_map(|n| ideas[*n].backdrop()) {
+                    cx.images.get(ui.ctx(), cx.client, &backdrop, width);
+                }
+                if let Some(next) = hero(ui, cx, &ideas[shown], Some((shown, ideas.len()))) {
+                    self.suggested = Some(ideas[next].id.clone());
                 }
                 return true;
             }
@@ -169,9 +205,9 @@ fn hero_height(ui: &Ui) -> f32 {
     (ui.available_height() * 0.52).clamp(280.0, 520.0)
 }
 
-/// A large picture with the title and buttons. With a `reason`, there is also a button
-/// for another one, and the result says whether it was pressed.
-fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, reason: Option<&str>) -> bool {
+/// A large picture with the title and buttons. For a suggestion, `place` is its number
+/// and how many there are, and the result is the number of the one to go to.
+fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, place: Option<(usize, usize)>) -> Option<usize> {
     let height = hero_height(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
     cover_image(ui, cx, rect, item.backdrop().as_ref(), 0, placeholder_icon(item));
@@ -185,9 +221,9 @@ fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, reason: Option<&str>) -> bool {
     let mut y = rect.max.y - 190.0;
     let title = item.card_title();
     let at = egui::pos2(x, y - 48.0);
-    if let Some(reason) = reason {
+    if place.is_some() {
         let above = egui::pos2(x, at.y - 22.0);
-        text_block(ui, above, width, 1, font(13.5, Weight::SemiBold), theme::accent(), reason);
+        text_block(ui, above, width, 1, font(13.5, Weight::SemiBold), theme::accent(), "Suggested for you");
     }
     y = at.y + text_block(ui, at, width, 1, font(36.0, Weight::Bold), theme::TEXT, title).y + 6.0;
     let mut facts: Vec<String> = vec![];
@@ -219,12 +255,55 @@ fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, reason: Option<&str>) -> bool {
             if ui.add(more).clicked() {
                 cx.actions.push(Action::Open(item.clone()));
             }
-            let next = egui::Button::new(icon_text(icon::SHUFFLE, "Something else", 14.0, Weight::Medium));
-            reason.is_some() && ui.add(next.corner_radius(10).min_size(vec2(0.0, 44.0))).clicked()
-        })
-        .inner
-    })
-    .inner
+        });
+    });
+    let (shown, count) = place.filter(|p| p.1 > 1)?;
+    let room = rect.width() - 2.0 * PAGE_MARGIN - 230.0;
+    pager(ui, rect.right_bottom() - vec2(PAGE_MARGIN, 34.0), room, shown, count)
+}
+
+/// Arrows with a dot for each suggestion between them, ending at `right`. Where the
+/// buttons leave no `room` for the dots, there are only the arrows.
+fn pager(ui: &mut Ui, right: egui::Pos2, room: f32, shown: usize, count: usize) -> Option<usize> {
+    const ARROW: f32 = 40.0;
+    const DOT: f32 = 14.0;
+    let arrows = 2.0 * ARROW + 16.0;
+    let dots = if arrows + count as f32 * DOT <= room { count } else { 0 };
+    let width = arrows + dots as f32 * DOT;
+    let area = egui::Rect::from_min_size(right - vec2(width, ARROW / 2.0), vec2(width, ARROW));
+    let mut step = 0;
+    let mut to = None;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            if icon_button(ui, icon::CARET_LEFT, "Previous suggestion", ARROW).clicked() {
+                step = count - 1;
+            }
+            ui.add_space(8.0);
+            for n in 0..dots {
+                let (dot, response) = ui.allocate_exact_size(vec2(DOT, 24.0), egui::Sense::click());
+                let label = format!("Suggestion {} of {count}", n + 1);
+                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, n == shown, &label));
+                let lit = response.hovered() || response.has_focus();
+                let color = if n == shown { theme::accent() } else { theme::TEXT.gamma_multiply(if lit { 0.9 } else { 0.4 }) };
+                ui.painter().circle_filled(dot.center(), if n == shown || lit { 4.5 } else { 3.5 }, color);
+                if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    to = Some(n);
+                }
+            }
+            ui.add_space(8.0);
+            if icon_button(ui, icon::CARET_RIGHT, "Next suggestion", ARROW).clicked() {
+                step = 1;
+            }
+        });
+    });
+    let free = ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx());
+    if free && ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+        step = 1;
+    } else if free && ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+        step = count - 1;
+    }
+    to.or((step > 0).then(|| (shown + step) % count))
 }
 
 // ------------------------------------------------------------------- library

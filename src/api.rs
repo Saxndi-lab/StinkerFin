@@ -631,28 +631,88 @@ impl Client {
         Ok(list.items)
     }
 
-    /// Unwatched movies and shows, the best fit for this user first.
-    pub fn suggestions(&self) -> Result<Vec<Item>> {
-        let common = [("userId", self.user_id.as_str()), ("recursive", "true"), ("sortOrder", "Descending")];
-        let mut query = common.to_vec();
-        query.extend([
+    /// What the user finished last, the newest first.
+    fn watched(&self) -> Result<Vec<Item>> {
+        let query = [
+            ("userId", self.user_id.as_str()),
+            ("recursive", "true"),
+            ("sortOrder", "Descending"),
             ("isPlayed", "true"),
             ("includeItemTypes", "Movie,Episode"),
             ("sortBy", "DatePlayed"),
             ("limit", "40"),
             ("fields", "Genres"),
-        ]);
-        let watched = self.get::<ItemList>("/Items", &query)?.items;
-        let mut query = common.to_vec();
-        query.extend([
+        ];
+        Ok(self.get::<ItemList>("/Items", &query)?.items)
+    }
+
+    fn unwatched(&self, sort: &str, limit: &str, more: &[(&str, &str)]) -> Result<Vec<Item>> {
+        let mut query = vec![
+            ("userId", self.user_id.as_str()),
+            ("recursive", "true"),
+            ("sortOrder", "Descending"),
             ("isPlayed", "false"),
             ("includeItemTypes", "Movie,Series"),
-            ("sortBy", "Random"),
-            ("imageTypes", "Backdrop"),
-            ("limit", "60"),
+            ("sortBy", sort),
+            ("limit", limit),
             ("fields", ITEM_FIELDS),
-        ]);
-        Ok(rank_suggestions(self.get::<ItemList>("/Items", &query)?.items, &watched))
+        ];
+        query.extend(more);
+        Ok(self.get::<ItemList>("/Items", &query)?.items)
+    }
+
+    /// Unwatched movies and shows, the best fit for this user first.
+    pub fn suggestions(&self) -> Result<Vec<Item>> {
+        let watched = self.watched()?;
+        Ok(rank_suggestions(self.unwatched("Random", "60", &[("imageTypes", "Backdrop")])?, &watched))
+    }
+
+    /// Rows of suggestions. As long as nothing new was watched, `old` stays as it is,
+    /// apart from titles that were started since.
+    pub fn ideas(&self, old: Option<Ideas>) -> Result<Ideas> {
+        let watched = self.watched()?;
+        let seeds = seeds(&watched);
+        if let Some(mut old) = old.filter(|old| old.seeds == seeds) {
+            let mut all: Vec<Item> = old.lists().flat_map(|l| l.iter().cloned()).collect();
+            all.sort_by(|a, b| a.id.cmp(&b.id));
+            all.dedup_by(|a, b| a.id == b.id);
+            let left = if all.is_empty() { all } else { self.still_unwatched(&all)? };
+            for list in old.lists() {
+                *list = list.iter().filter_map(|i| left.iter().find(|l| l.id == i.id)).cloned().collect();
+            }
+            return Ok(old);
+        }
+        let fresh = |mut items: Vec<Item>, used: &[(String, Vec<Item>)]| {
+            // A show counts as unwatched until its last episode.
+            let known = |i: &Item| i.user_data.played || i.progress().is_some() || seeds.iter().any(|s| s.0 == i.id);
+            // Each title is in one of these rows only, or they would all look alike.
+            items.retain(|i| !known(i) && !used.iter().flat_map(|u| &u.1).any(|u| u.id == i.id));
+            items
+        };
+        let mut because = vec![];
+        for (id, name) in &seeds {
+            // One title that has gone missing shouldn't cost the whole page.
+            let similar = fresh(self.similar(id).unwrap_or_default(), &because);
+            if similar.len() >= 3 {
+                because.push((name.clone(), similar));
+            }
+            if because.len() == 3 {
+                break;
+            }
+        }
+        let (rows, mut genres) = (because.len(), because);
+        for genre in favorite_genres(&watched) {
+            let items = fresh(self.unwatched("Random", "20", &[("genres", &genre)])?, &genres);
+            if items.len() >= 3 {
+                genres.push((genre, items));
+            }
+            if genres.len() == rows + 2 {
+                break;
+            }
+        }
+        let best = fresh(self.unwatched("CommunityRating", "20", &[("minCommunityRating", "6")])?, &[]);
+        let because = genres.drain(..rows).collect();
+        Ok(Ideas { seeds, because, genres, best })
     }
 
     /// The same suggestions, without those the user has started since.
@@ -965,6 +1025,48 @@ fn device_profile(max_bitrate: i64) -> Value {
 }
 
 /// Orders by rating plus how often the genres were watched lately, and keeps the top.
+/// Suggestions for the home page, each list with what it is based on.
+#[derive(Clone, Debug, Default)]
+pub struct Ideas {
+    /// Id and name of what was watched last.
+    seeds: Vec<(String, String)>,
+    /// By the name of a watched title.
+    pub because: Vec<(String, Vec<Item>)>,
+    pub genres: Vec<(String, Vec<Item>)>,
+    pub best: Vec<Item>,
+}
+
+impl Ideas {
+    fn lists(&mut self) -> impl Iterator<Item = &mut Vec<Item>> {
+        self.because.iter_mut().chain(&mut self.genres).map(|l| &mut l.1).chain([&mut self.best])
+    }
+}
+
+/// The latest movies and shows among what was watched.
+fn seeds(watched: &[Item]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
+    for item in watched {
+        let id = item.series_id.as_ref().unwrap_or(&item.id);
+        if out.len() < 6 && !out.iter().any(|s| s.0 == *id) {
+            out.push((id.clone(), item.card_title().to_owned()));
+        }
+    }
+    out
+}
+
+/// The genres watched most, the favorite first.
+fn favorite_genres(watched: &[Item]) -> Vec<String> {
+    let mut counts: Vec<(usize, &String)> = vec![];
+    for genre in watched.iter().flat_map(|w| &w.genres) {
+        match counts.iter_mut().find(|c| c.1 == genre) {
+            Some(count) => count.0 += 1,
+            None => counts.push((1, genre)),
+        }
+    }
+    counts.sort_by_key(|c| std::cmp::Reverse(c.0));
+    counts.into_iter().take(4).map(|c| c.1.clone()).collect()
+}
+
 fn rank_suggestions(mut items: Vec<Item>, watched: &[Item]) -> Vec<Item> {
     let liked = |genre: &String| watched.iter().filter(|w| w.genres.contains(genre)).count() as f64;
     let score = |item: &Item| {
@@ -974,7 +1076,7 @@ fn rank_suggestions(mut items: Vec<Item>, watched: &[Item]) -> Vec<Item> {
     };
     items.retain(|i| !i.user_data.played && i.progress().is_none());
     items.sort_by(|a, b| score(b).total_cmp(&score(a)));
-    items.truncate(12);
+    items.truncate(16);
     items
 }
 
@@ -1055,6 +1157,26 @@ pub fn discover() -> Vec<DiscoveredServer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggestions_start_from_what_was_watched_last() {
+        let film = |id: &str, genres: &[&str]| Item {
+            id: id.into(),
+            name: id.to_uppercase(),
+            genres: genres.iter().map(|g| g.to_string()).collect(),
+            ..Default::default()
+        };
+        let episode = |id: &str| Item {
+            kind: "Episode".into(),
+            series_id: Some("s".into()),
+            series_name: Some("Show".into()),
+            ..film(id, &["Drama"])
+        };
+        let watched = [film("a", &["Crime"]), episode("e2"), episode("e1"), film("b", &["Crime", "Horror"]), film("c", &["Crime"])];
+        let names: Vec<_> = seeds(&watched).into_iter().map(|s| s.1).collect();
+        assert_eq!(names, ["A", "Show", "B", "C"]);
+        assert_eq!(favorite_genres(&watched), ["Crime", "Drama", "Horror"]);
+    }
 
     #[test]
     fn suggestions_prefer_genres_the_user_watches() {

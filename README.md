@@ -25,7 +25,14 @@ Not supported yet: live TV, photos, books, and downloads for offline use.
 
 ## Home page
 
-"Customize" at the top right of the home page changes what is at the top (a suggestion, what you were watching, or nothing), which rows are shown and in what order, the poster size, and the app's colors. Suggestions are titles from your own library that you haven't watched, starting with the genres you watch most.
+"Customize" at the top right of the home page changes what is at the top (a suggestion, what you were watching, or nothing), which rows are shown and in what order, the poster size, and the app's colors. Suggestions are titles from your own library that you haven't watched:
+
+- At the top, 16 of them to click through with the arrows, the dots, or the left and right arrow keys, starting with the genres you watch most.
+- "Because you watched ...": titles similar to the last ones you watched.
+- "More ...": your favorite genres.
+- "Top rated, not seen yet".
+
+The rows stay the same until you finish watching something else.
 
 ## Requests with Seerr
 
