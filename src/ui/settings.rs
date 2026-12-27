@@ -1,0 +1,274 @@
+use egui::{ScrollArea, Ui};
+
+use super::theme::{self, Weight, font};
+use super::widgets::{PAGE_MARGIN, section_title, switch};
+use super::{Action, Cx};
+use crate::couch;
+use crate::discord::{Status, is_app_id};
+use crate::rtx::{self, GameHdr};
+
+pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str) {
+    let before = cx.settings.clone();
+    ScrollArea::vertical().id_salt("settings").auto_shrink(false).show(ui, |ui| {
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(PAGE_MARGIN as i8, 24)).show(ui, |ui| {
+            ui.set_max_width(720.0);
+            ui.heading("Settings");
+            ui.add_space(12.0);
+
+            section(ui, "Video", |ui| {
+                toggle(
+                    ui,
+                    &mut cx.settings.hardware_decoding,
+                    "Hardware decoding",
+                    "Uses the graphics card. Falls back to the processor for formats it can't decode.",
+                );
+                toggle(
+                    ui,
+                    &mut cx.settings.hdr_output,
+                    "HDR output",
+                    "Sends HDR to the screen when HDR is on in Windows. Otherwise HDR is converted to SDR.",
+                );
+                game_hdr(ui, cx);
+            });
+            section(ui, "Audio", |ui| {
+                toggle(
+                    ui,
+                    &mut cx.settings.audio_passthrough,
+                    "Pass sound through to a receiver",
+                    "Sends Dolby and DTS unchanged over HDMI. Leave off for speakers and headphones.",
+                );
+                toggle(
+                    ui,
+                    &mut cx.settings.audio_exclusive,
+                    "Exclusive audio",
+                    "Bypasses the Windows mixer. Other apps are silent while something plays.",
+                );
+            });
+            section(ui, "Playback", |ui| {
+                toggle(
+                    ui,
+                    &mut cx.settings.autoplay_next,
+                    "Play the next episode automatically",
+                    "Continues with the next episode or track when one ends.",
+                );
+                setting(ui, "Subtitle size", "Applies to text subtitles.", |ui| {
+                    let slider = egui::Slider::new(&mut cx.settings.subtitle_scale, 0.5..=2.0)
+                        .step_by(0.1)
+                        .custom_formatter(|v, _| format!("{:.0}%", v * 100.0));
+                    couch::moves_sideways(&ui.add(slider));
+                });
+            });
+            section(ui, "Couch mode", |ui| {
+                toggle(
+                    ui,
+                    &mut cx.settings.couch,
+                    "Start in couch mode",
+                    "Full screen and larger, for a TV with a gamepad. F10 or the gamepad's Start button switch it.",
+                );
+            });
+            section(ui, "Downloads to this PC", |ui| {
+                let detail = "For new downloads. Leave empty for the app's own folder.";
+                setting(ui, "Folder for videos", detail, |ui| {
+                    let edit = egui::TextEdit::singleline(&mut cx.settings.download_folder);
+                    ui.add(edit.hint_text(r"Such as D:\Videos").desired_width(300.0).margin(egui::Margin::symmetric(12, 9)));
+                });
+            });
+            section(ui, "Discord", |ui| discord(ui, cx));
+            section(ui, "Seerr", |ui| seerr(ui, cx));
+            section(ui, "Scores", |ui| {
+                let detail = "Adds Rotten Tomatoes scores your server doesn't have. Free, optional.";
+                setting(ui, "OMDb key", detail, |ui| {
+                    let key = &mut cx.settings.omdb_key;
+                    let edit = egui::TextEdit::singleline(key).hint_text("8 characters").desired_width(190.0);
+                    if ui.add(edit.margin(egui::Margin::symmetric(12, 9))).changed() {
+                        key.retain(|c| c.is_ascii_alphanumeric());
+                    }
+                });
+                ui.hyperlink("https://www.omdbapi.com/apikey.aspx");
+                ui.add_space(4.0);
+            });
+            section(ui, "Updates", |ui| updates(ui, cx));
+            section(ui, "Account", |ui| {
+                setting(ui, user, server, |ui| {
+                    if ui.button("Sign out").clicked() {
+                        cx.actions.push(Action::SignOut);
+                    }
+                });
+            });
+            let about = format!("{} {}  ·  Video by mpv and FFmpeg", crate::APP_NAME, env!("CARGO_PKG_VERSION"));
+            ui.label(egui::RichText::new(about).small().color(theme::MUTED));
+        });
+    });
+    if *cx.settings != before {
+        cx.actions.push(Action::SaveSettings);
+    }
+}
+
+fn updates(ui: &mut Ui, cx: &mut Cx) {
+    toggle(ui, &mut cx.settings.check_updates, "Look for updates", "Asks GitHub when the app starts, and twice a day.");
+    let detail = "Only needed while the repository is private.";
+    setting(ui, "GitHub token", detail, |ui| {
+        let edit = egui::TextEdit::singleline(&mut cx.settings.update_token).password(true).desired_width(300.0);
+        ui.add(edit.margin(egui::Margin::symmetric(12, 9)));
+    });
+    ui.horizontal(|ui| {
+        let found = &cx.updates.found;
+        if let Some(update) = cx.updates.available() {
+            match cx.updates.progress() {
+                Some(done) => {
+                    ui.colored_label(theme::accent(), format!("Downloading {:.0}%", done * 100.0));
+                }
+                None => {
+                    if ui.button(format!("Update to {}", update.version)).clicked() {
+                        cx.actions.push(Action::InstallUpdate);
+                    }
+                    ui.colored_label(theme::MUTED, "The app closes and opens again.");
+                }
+            }
+            return;
+        }
+        if ui.add_enabled(!found.is_loading(), egui::Button::new("Check now")).clicked() {
+            cx.actions.push(Action::CheckForUpdate);
+        }
+        match (&found.value, &found.error) {
+            _ if found.is_loading() => {
+                ui.spinner();
+            }
+            (_, Some(e)) => {
+                ui.colored_label(theme::WARN, e);
+            }
+            (Some(_), _) => {
+                ui.colored_label(theme::MUTED, "You have the newest version.");
+            }
+            _ => {}
+        }
+    });
+    ui.add_space(4.0);
+}
+
+pub const GAME_HDR_WAS_ON: &str = "NVIDIA's RTX HDR for games was on for StinkerFin and is now switched off. \
+     Restart StinkerFin to see its real colors.";
+
+/// Only for computers whose NVIDIA driver has it.
+fn game_hdr(ui: &mut Ui, cx: &mut Cx) {
+    let detail = match rtx::game_hdr() {
+        None if cx.settings.no_game_hdr => return,
+        Some(Ok(GameHdr::Missing)) => return,
+        Some(Err(e)) => e,
+        Some(Ok(GameHdr::SwitchedOff)) => GAME_HDR_WAS_ON,
+        Some(Ok(GameHdr::Off)) if cx.settings.no_game_hdr => {
+            "Keeps the driver from changing the colors of the library. It is off. Checked at every start."
+        }
+        _ => "Keeps the driver from changing the colors of the library. Checked at every start.",
+    };
+    toggle(ui, &mut cx.settings.no_game_hdr, "Keep NVIDIA's RTX HDR for games off", detail);
+}
+
+fn seerr(ui: &mut Ui, cx: &mut Cx) {
+    let margin = egui::Margin::symmetric(12, 9);
+    let mut changed = false;
+    let mut enter = false;
+    let mut field = |ui: &mut Ui, edit: egui::TextEdit| {
+        let response = ui.add(edit.margin(margin).desired_width(300.0));
+        changed |= response.changed();
+        enter |= response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    };
+    setting(ui, "Server address", "For requesting movies and shows.", |ui| {
+        field(ui, egui::TextEdit::singleline(&mut cx.settings.seerr_address).hint_text("Such as 192.168.1.10:5055"));
+    });
+    setting(ui, "API key", "In Seerr, under Settings > General.", |ui| {
+        field(ui, egui::TextEdit::singleline(&mut cx.settings.seerr_key).password(true));
+    });
+    let filled = cx.settings.has_seerr();
+    ui.horizontal(|ui| {
+        let connect = ui.add_enabled(filled && !cx.seerr.is_loading(), egui::Button::new("Connect")).clicked();
+        if changed {
+            cx.actions.push(Action::ForgetSeerr);
+        } else if filled && (connect || enter) {
+            cx.actions.push(Action::ConnectSeerr);
+        }
+        match (&cx.seerr.value, &cx.seerr.error) {
+            _ if cx.seerr.is_loading() => {
+                ui.spinner();
+            }
+            (Some(s), _) => {
+                ui.colored_label(theme::accent(), format!("Connected to Seerr {}", s.version));
+            }
+            (None, Some(e)) => {
+                ui.colored_label(theme::DANGER, e);
+            }
+            (None, None) => {}
+        }
+    });
+    ui.add_space(4.0);
+}
+
+fn discord(ui: &mut Ui, cx: &mut Cx) {
+    toggle(
+        ui,
+        &mut cx.settings.discord,
+        "Show what I'm watching",
+        "Friends see the title and how far in you are. Needs the Discord desktop app.",
+    );
+    if !cx.settings.discord {
+        return;
+    }
+    setting(ui, "Application ID", "Discord requires one for any app that sets a status. It's free.", |ui| {
+        let id = &mut cx.settings.discord_app_id;
+        let edit = egui::TextEdit::singleline(id).hint_text("17 to 20 digits").desired_width(190.0);
+        if ui.add(edit.margin(egui::Margin::symmetric(12, 9))).changed() {
+            id.retain(|c| c.is_ascii_digit());
+        }
+    });
+    let id = &cx.settings.discord_app_id;
+    let (color, text) = match &cx.discord {
+        _ if id.is_empty() => (
+            theme::MUTED,
+            "Create an application named StinkerFin on the page below, then paste its Application ID here.".to_owned(),
+        ),
+        _ if !is_app_id(id) => (theme::WARN, "That ID isn't complete.".to_owned()),
+        Status::Connected => (theme::accent(), "Connected to Discord".to_owned()),
+        Status::Rejected(why) => (theme::DANGER, format!("Discord didn't accept this ID: {why}")),
+        Status::Off | Status::Searching => (theme::MUTED, "Looking for the Discord app…".to_owned()),
+    };
+    ui.colored_label(color, text);
+    ui.hyperlink("https://discord.com/developers/applications");
+    ui.add_space(4.0);
+}
+
+fn section(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
+    section_title(ui, title);
+    egui::Frame::new().fill(theme::surface()).corner_radius(12).inner_margin(egui::Margin::symmetric(20, 12)).show(
+        ui,
+        |ui| {
+            ui.set_width(ui.available_width());
+            // Buttons need to stand out from the panel, which has their usual colour.
+            ui.visuals_mut().widgets.inactive.weak_bg_fill = theme::surface_hover();
+            ui.visuals_mut().widgets.hovered.weak_bg_fill = theme::line();
+            content(ui);
+        },
+    );
+    ui.add_space(14.0);
+}
+
+fn setting(ui: &mut Ui, title: &str, detail: &str, control: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(52.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            control(ui);
+            ui.add_space(12.0);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.add_space(5.0);
+                ui.label(egui::RichText::new(title).font(font(14.5, Weight::Medium)));
+                ui.label(egui::RichText::new(detail).font(font(12.5, Weight::Regular)).color(theme::MUTED));
+            });
+        });
+    });
+}
+
+fn toggle(ui: &mut Ui, on: &mut bool, title: &str, detail: &str) {
+    setting(ui, title, detail, |ui| {
+        switch(ui, on, title);
+    });
+}
