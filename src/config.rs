@@ -70,6 +70,9 @@ pub struct Settings {
     pub look: Look,
     pub hardware_decoding: bool,
     pub hdr_output: bool,
+    /// NVIDIA RTX Video Super Resolution and RTX Video HDR.
+    pub rtx_upscaling: bool,
+    pub rtx_hdr: bool,
     pub audio_passthrough: bool,
     pub audio_exclusive: bool,
     pub autoplay_next: bool,
@@ -78,6 +81,8 @@ pub struct Settings {
     pub max_bitrate: i64,
     pub volume: f64,
     pub subtitle_scale: f32,
+    /// To search subtitles in, with three letters.
+    pub subtitle_language: String,
     pub discord: bool,
     pub seerr_address: String,
     /// Gives full control over the Seerr server, so it is encrypted like the sign-in.
@@ -101,12 +106,15 @@ impl Default for Settings {
             look: Look::default(),
             hardware_decoding: true,
             hdr_output: true,
+            rtx_upscaling: false,
+            rtx_hdr: false,
             audio_passthrough: false,
             audio_exclusive: false,
             autoplay_next: true,
             max_bitrate: 0,
             volume: 100.0,
             subtitle_scale: 1.0,
+            subtitle_language: "eng".into(),
             discord: false,
             discord_app_id: String::new(),
             seerr_address: String::new(),
@@ -153,7 +161,7 @@ pub struct Config {
 }
 
 pub fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("TIDEFIN_DATA_DIR") {
+    if let Some(dir) = std::env::var_os("STINKERFIN_DATA_DIR") {
         return dir.into();
     }
     let base = std::env::var_os("LOCALAPPDATA")

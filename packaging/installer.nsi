@@ -4,7 +4,7 @@ Target amd64-unicode
 !include "MUI2.nsh"
 !include "x64.nsh"
 
-!define NAME "Tidefin"
+!define NAME "StinkerFin"
 !define UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
 
 Name "${NAME}"
@@ -24,7 +24,7 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0-or-later"
 
 !define MUI_ICON "..\assets\icon.ico"
 !define MUI_UNICON "..\assets\icon.ico"
-!define MUI_FINISHPAGE_RUN "$INSTDIR\tidefin.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\stinkerfin.exe"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -40,23 +40,44 @@ Function .onInit
 FunctionEnd
 
 ; A running copy keeps its files locked. Ask instead of leaving a half-updated app.
-!macro WaitUntilClosed
-  retry:
+!macro WaitUntilClosed EXE APP
+  !define RETRY "retry${__LINE__}"
+  ${RETRY}:
   ClearErrors
-  ${If} ${FileExists} "$INSTDIR\tidefin.exe"
-    FileOpen $0 "$INSTDIR\tidefin.exe" a
+  ${If} ${FileExists} "${EXE}"
+    FileOpen $0 "${EXE}" a
     ${If} ${Errors}
-      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Close ${NAME}, then choose Retry." /SD IDCANCEL IDRETRY retry
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Close ${APP}, then choose Retry." /SD IDCANCEL IDRETRY ${RETRY}
       Abort
     ${EndIf}
     FileClose $0
   ${EndIf}
+  !undef RETRY
+!macroend
+
+; Until 0.3.1 the app was called Tidefin. Its uninstaller deletes the settings, so they
+; are moved to the new name first.
+!define OLD_UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tidefin"
+!macro ReplaceTidefin
+  ReadRegStr $1 HKCU "${OLD_UNINST}" "InstallLocation"
+  ${If} $1 != ""
+  ${AndIf} ${FileExists} "$1\uninstall.exe"
+    !insertmacro WaitUntilClosed "$1\tidefin.exe" "Tidefin"
+    ${IfNot} ${FileExists} "$LOCALAPPDATA\${NAME}\*.*"
+      Rename "$LOCALAPPDATA\Tidefin" "$LOCALAPPDATA\${NAME}"
+    ${EndIf}
+    ; With _?= it runs in place, so this waits for it but has to delete the uninstaller.
+    ExecWait '"$1\uninstall.exe" /S _?=$1'
+    Delete "$1\uninstall.exe"
+    RMDir "$1"
+  ${EndIf}
 !macroend
 
 Section
-  !insertmacro WaitUntilClosed
+  !insertmacro WaitUntilClosed "$INSTDIR\stinkerfin.exe" "${NAME}"
+  !insertmacro ReplaceTidefin
   SetOutPath "$INSTDIR"
-  File "${STAGE}\tidefin.exe"
+  File "${STAGE}\stinkerfin.exe"
   File "${STAGE}\libmpv-2.dll"
   File "${STAGE}\LICENSE.txt"
   File "${STAGE}\THIRD-PARTY.md"
@@ -64,11 +85,11 @@ Section
   File "${STAGE}\fonts\*.*"
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\tidefin.exe"
+  CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\stinkerfin.exe"
 
   WriteRegStr HKCU "${UNINST}" "DisplayName" "${NAME}"
   WriteRegStr HKCU "${UNINST}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "${UNINST}" "DisplayIcon" "$INSTDIR\tidefin.exe"
+  WriteRegStr HKCU "${UNINST}" "DisplayIcon" "$INSTDIR\stinkerfin.exe"
   WriteRegStr HKCU "${UNINST}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINST}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKCU "${UNINST}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
@@ -78,9 +99,9 @@ Section
 SectionEnd
 
 Section "Uninstall"
-  !insertmacro WaitUntilClosed
+  !insertmacro WaitUntilClosed "$INSTDIR\stinkerfin.exe" "${NAME}"
   ; Only files this installer created, in case the folder holds anything else.
-  Delete "$INSTDIR\tidefin.exe"
+  Delete "$INSTDIR\stinkerfin.exe"
   Delete "$INSTDIR\libmpv-2.dll"
   Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\THIRD-PARTY.md"

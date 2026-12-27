@@ -29,6 +29,9 @@ pub struct Home {
     /// The suggestion on show. It stays when the list around it changes.
     suggested: Option<String>,
     ideas: Load<Ideas>,
+    /// From Seerr, for titles the library doesn't have.
+    missing: Load<Vec<Title>>,
+    missing_current: bool,
     unsaved: bool,
 }
 
@@ -37,6 +40,7 @@ const NEXT_UP: &str = "next-up";
 const BECAUSE: &str = "because";
 const GENRES: &str = "genres";
 const BEST: &str = "best";
+const MISSING: &str = "missing";
 
 impl Home {
     pub fn load(&mut self, ctx: &egui::Context, client: &Arc<Client>, views: &[Item]) {
@@ -53,6 +57,12 @@ impl Home {
         let (c, old) = (client.clone(), self.ideas.value.clone());
         self.ideas.reload(ctx, move || c.ideas(old));
         self.load_latest(ctx, client, views);
+        self.missing_current = false;
+    }
+
+    /// Fetches the titles to request again, because one of them was.
+    pub fn reload_missing(&mut self) {
+        self.missing_current = false;
     }
 
     pub fn load_latest(&mut self, ctx: &egui::Context, client: &Arc<Client>, views: &[Item]) {
@@ -71,6 +81,12 @@ impl Home {
         self.next_up.poll();
         self.suggestions.poll();
         self.ideas.poll();
+        self.missing.poll();
+        if let Some(seerr) = cx.seerr.value.clone().filter(|_| !self.missing_current) {
+            self.missing_current = true;
+            let c = cx.client.clone();
+            self.missing.reload(ui.ctx(), move || seerr.suggestions(&c.watched_numbers()?));
+        }
         for (_, l) in &mut self.latest {
             l.poll();
         }
@@ -92,6 +108,9 @@ impl Home {
         ]
         .map(|(id, name)| (id.to_owned(), name.to_owned()))
         .to_vec();
+        if cx.settings.has_seerr() {
+            rows.push((MISSING.to_owned(), "Not in your library yet".to_owned()));
+        }
         rows.extend(self.latest.iter().map(|(v, _)| (v.id.clone(), format!("New in {}", v.name))));
 
         let page = ScrollArea::vertical().id_salt("home").auto_shrink(false).show(ui, |ui| {
@@ -111,6 +130,10 @@ impl Home {
 
     fn row(&self, ui: &mut Ui, cx: &mut Cx, id: &str) {
         let size = cx.settings.look.card_size;
+        if id == MISSING {
+            let titles = self.missing.value.as_deref().unwrap_or(&[]);
+            return requests::title_row(ui, cx, "Not in your library yet", titles);
+        }
         if let Some(ideas) = &self.ideas.value {
             match id {
                 BECAUSE => {

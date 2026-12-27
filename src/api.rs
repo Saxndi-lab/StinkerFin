@@ -128,8 +128,20 @@ pub struct MediaStream {
     pub video_range_type: Option<String>,
     pub channel_layout: Option<String>,
     pub is_external: bool,
+    pub path: Option<String>,
     pub delivery_method: Option<String>,
     pub delivery_url: Option<String>,
+}
+
+/// Subtitles that the server found on the internet.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct RemoteSubtitle {
+    pub id: String,
+    pub name: Option<String>,
+    pub download_count: Option<i64>,
+    /// Made for exactly this file, so the timing fits.
+    pub is_hash_match: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -257,6 +269,11 @@ impl Item {
             self.kind.as_str(),
             "Movie" | "Episode" | "Video" | "MusicVideo" | "Audio" | "Trailer"
         )
+    }
+
+    /// Its number at The Movie Database.
+    fn tmdb_id(&self) -> Option<i64> {
+        self.provider_ids.iter().find(|(k, _)| k.eq_ignore_ascii_case("tmdb"))?.1.as_deref()?.parse().ok()
     }
 
     pub fn is_square(&self) -> bool {
@@ -715,6 +732,19 @@ impl Client {
         Ok(Ideas { seeds, because, genres, best })
     }
 
+    /// The Movie Database's numbers of what was watched last, and whether each is a show.
+    pub fn watched_numbers(&self) -> Result<Vec<(i64, bool)>> {
+        let seeds = seeds(&self.watched()?);
+        if seeds.is_empty() {
+            return Ok(vec![]);
+        }
+        let ids: Vec<&str> = seeds.iter().map(|s| s.0.as_str()).collect();
+        let query = [("userId", self.user_id.as_str()), ("ids", &ids.join(",")), ("fields", "ProviderIds")];
+        let items = self.get::<ItemList>("/Items", &query)?.items;
+        let in_order = ids.iter().filter_map(|id| items.iter().find(|i| i.id == *id));
+        Ok(in_order.filter_map(|i| Some((i.tmdb_id()?, i.kind == "Series"))).collect())
+    }
+
     /// The same suggestions, without those the user has started since.
     pub fn still_unwatched(&self, items: &[Item]) -> Result<Vec<Item>> {
         let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
@@ -968,9 +998,62 @@ impl Client {
             .unwrap_or_default()
     }
 
+    /// Subtitles from the server's subtitle plugins, the best fit first. `language` has
+    /// three letters.
+    pub fn find_subtitles(&self, item: &str, language: &str) -> Result<Vec<RemoteSubtitle>> {
+        let mut found: Vec<RemoteSubtitle> =
+            self.get(&format!("/Items/{item}/RemoteSearch/Subtitles/{language}"), &[]).map_err(no_subtitle_rights)?;
+        found.sort_by_key(|f| std::cmp::Reverse((f.is_hash_match, f.download_count)));
+        Ok(found)
+    }
+
+    /// Has the server save these subtitles with the file. Waits until they are there and
+    /// returns the file with its new list of tracks, and which one is new.
+    pub fn add_subtitles(&self, item: &str, source: &MediaSource, id: &str) -> Result<(MediaSource, i64)> {
+        self.post(&format!("/Items/{item}/RemoteSearch/Subtitles/{}", percent_encode(id)), &[], &json!({}))
+            .map_err(no_subtitle_rights)?;
+        // The server adds the file in its own time, and doesn't say if it couldn't get it.
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_secs(1));
+            let request = PlaybackRequest {
+                max_bitrate: 1_000_000_000,
+                media_source: source.id.clone(),
+                ..Default::default()
+            };
+            let now = self.playback_info(item, &request)?.media_sources.into_iter().next();
+            if let Some((now, new)) = now.and_then(|n| new_subtitles(source, &n).map(|new| (n, new))) {
+                return Ok((now, new));
+            }
+        }
+        Err("The server couldn't get these subtitles. It may have reached a download limit.".into())
+    }
+
     pub fn report(&self, event: &str, body: &Value) -> Result<()> {
         self.post(&format!("/Sessions/Playing{event}"), &[], body).map(|_| ())
     }
+}
+
+fn no_subtitle_rights(e: String) -> String {
+    if e.contains("permission") { "Your account isn't allowed to add subtitles on this server".into() } else { e }
+}
+
+/// The subtitle file in `now` that `before` doesn't have.
+fn new_subtitles(before: &MediaSource, now: &MediaSource) -> Option<i64> {
+    let files = |s: &MediaSource| {
+        s.media_streams.iter().filter(|m| m.kind == "Subtitle" && m.is_external).cloned().collect::<Vec<_>>()
+    };
+    let mut old = files(before);
+    let same = |a: &MediaStream, b: &MediaStream| (&a.path, &a.display_title) == (&b.path, &b.display_title);
+    files(now)
+        .into_iter()
+        .find(|m| match old.iter().position(|o| same(o, m)) {
+            Some(n) => {
+                old.remove(n);
+                false
+            }
+            None => true,
+        })
+        .map(|m| m.index)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1024,7 +1107,6 @@ fn device_profile(max_bitrate: i64) -> Value {
     })
 }
 
-/// Orders by rating plus how often the genres were watched lately, and keeps the top.
 /// Suggestions for the home page, each list with what it is based on.
 #[derive(Clone, Debug, Default)]
 pub struct Ideas {
@@ -1067,6 +1149,7 @@ fn favorite_genres(watched: &[Item]) -> Vec<String> {
     counts.into_iter().take(4).map(|c| c.1.clone()).collect()
 }
 
+/// Orders by rating plus how often the genres were watched lately, and keeps the top.
 fn rank_suggestions(mut items: Vec<Item>, watched: &[Item]) -> Vec<Item> {
     let liked = |genre: &String| watched.iter().filter(|w| w.genres.contains(genre)).count() as f64;
     let score = |item: &Item| {
@@ -1247,6 +1330,23 @@ mod tests {
         assert_eq!(choice.audio_index(&next[1..]), None);
         let off = TrackChoice { subtitle: Some(SubtitleChoice::Off), ..Default::default() };
         assert_eq!((off.audio_index(&next), off.subtitle_index(&next)), (None, Some(-1)));
+    }
+
+    #[test]
+    fn added_subtitles_are_told_from_the_ones_before() {
+        let file = |index, name: &str| MediaStream {
+            kind: "Subtitle".into(),
+            is_external: true,
+            index,
+            path: Some(format!("/m/{name}.srt")),
+            display_title: Some("English".into()),
+            ..Default::default()
+        };
+        let source = |media_streams| MediaSource { media_streams, ..Default::default() };
+        let before = source(vec![file(0, "a")]);
+        assert_eq!(new_subtitles(&before, &source(vec![file(0, "a"), file(1, "b")])), Some(1));
+        assert_eq!(new_subtitles(&before, &source(vec![file(0, "b"), file(1, "a")])), Some(0));
+        assert_eq!(new_subtitles(&before, &before), None);
     }
 
     #[test]

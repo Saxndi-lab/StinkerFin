@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds dist/Tidefin-Setup-<version>.exe on Linux.
+# Builds dist/StinkerFin-Setup-<version>.exe on Linux.
 # Needs: rustup target x86_64-pc-windows-gnu, mingw-w64, nsis, 7z, curl.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -22,12 +22,12 @@ stage=dist/stage
 rm -rf "$stage"
 mkdir -p "$stage/fonts"
 7z e -y -o"$stage" "vendor/$MPV_FILE" libmpv-2.dll >/dev/null
-cp "target/$target/release/tidefin.exe" "$stage/"
+cp "target/$target/release/stinkerfin.exe" "$stage/"
 cp assets/fonts/* "$stage/fonts/"
 cp LICENSE "$stage/LICENSE.txt"
 cp THIRD-PARTY.md "$stage/"
 
 makensis -V2 -DVERSION="$version" -DSTAGE="$PWD/$stage" \
   -DSIZE_KB="$(du -sk "$stage" | cut -f1)" \
-  -DOUT="$PWD/dist/Tidefin-Setup-$version.exe" packaging/installer.nsi
-ls -l "dist/Tidefin-Setup-$version.exe"
+  -DOUT="$PWD/dist/StinkerFin-Setup-$version.exe" packaging/installer.nsi
+ls -l "dist/StinkerFin-Setup-$version.exe"

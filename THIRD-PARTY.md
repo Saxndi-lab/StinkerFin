@@ -1,4 +1,4 @@
-# Third-party software in Tidefin
+# Third-party software in StinkerFin
 
 | Component | Use | License | Source |
 |---|---|---|---|
@@ -8,4 +8,4 @@
 | Inter | Text font | SIL Open Font License 1.1 | https://github.com/rsms/inter |
 | Phosphor Icons | Icon fonts | MIT | https://github.com/phosphor-icons |
 
-Tidefin is an independent client. It is not affiliated with the Jellyfin project.
+StinkerFin is an independent client. It is not affiliated with the Jellyfin project.

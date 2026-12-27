@@ -1,9 +1,10 @@
-# Tidefin
+# StinkerFin
 
 A fast, native [Jellyfin](https://jellyfin.org) client for Windows 11, written in Rust.
 
 - **Plays the original file.** Video goes through libmpv with FFmpeg, so HEVC, AV1, VP9, H.264, MPEG-2, VC-1, Dolby and DTS audio, and ASS, PGS and SRT subtitles play without the server converting them. If a file won't open, the app asks the server to convert it.
 - **Hardware decoding, HDR and Dolby Vision** through mpv's Direct3D 11 output.
+- **NVIDIA RTX.** The quality menu in the player has switches for RTX upscaling, which sharpens video smaller than the window, and RTX HDR, which turns normal video into HDR when HDR is on in Windows. They need an RTX card, and may have to be turned on in the NVIDIA app too, under System > Video. Video that is HDR already stays as it is.
 - **Light on resources.** The interface is drawn by the graphics card, only redraws when something changes, and lays out only what is on screen.
 - Continue watching, next up, resume, favorites, search, filters, seasons and episodes, collections, music albums, seek previews, chapters, audio and subtitle choice before playing, skip intro and credits, automatic next episode, Discord status, requests through Seerr with a page that shows how far downloads are, casting to other devices, SyncPlay, a home page you can arrange and color, actor pages, IMDb and Rotten Tomatoes scores, Quick Connect, and server discovery.
 
@@ -17,27 +18,30 @@ Not supported yet: live TV, photos, books, and downloads for offline use.
 | ← → / J L | Skip 10 s / 30 s |
 | ↑ ↓, M | Volume, mute |
 | F, F11 | Full screen |
-| A, C, Q | Audio, subtitle and quality menus |
+| P | Mini player that stays above other windows |
+| A, C, Q | Audio, subtitle and quality menus. ↑ ↓ and Enter pick from an open menu |
 | S, N | Skip intro, next episode |
+| Z, X | Show subtitles earlier or later |
 | I | Playback details |
 | Esc | Close menu, leave full screen, stop |
 | Ctrl+F, F5 | Search, reload (while browsing) |
 
 ## Home page
 
-"Customize" at the top right of the home page changes what is at the top (a suggestion, what you were watching, or nothing), which rows are shown and in what order, the poster size, and the app's colors. Suggestions are titles from your own library that you haven't watched:
+"Customize" at the top right of the home page changes what is at the top (a suggestion, what you were watching, or nothing), which rows are shown and in what order, the poster size, and the app's colors. Suggestions are titles you haven't watched, from your own library except for the last row:
 
 - At the top, 16 of them to click through with the arrows, the dots, or the left and right arrow keys, starting with the genres you watch most.
 - "Because you watched ...": titles similar to the last ones you watched.
 - "More ...": your favorite genres.
 - "Top rated, not seen yet".
+- "Not in your library yet", with Seerr: titles to request that go with what you watched.
 
 The rows stay the same until you finish watching something else.
 
 ## Requests with Seerr
 
 1. In Seerr, copy the API key from Settings > General.
-2. In Tidefin, enter the server address and that key in Settings > Seerr, and press Connect.
+2. In StinkerFin, enter the server address and that key in Settings > Seerr, and press Connect.
 
 "Requests" then appears in the sidebar, and searches also list titles that aren't in your library. When you request something, you can pick one of the quality profiles that Radarr or Sonarr offers through Seerr. "Default" leaves the choice to Seerr. 4K servers set up in Seerr are listed too. Seerr lets only administrators and users with its "Advanced Requests" permission choose a profile, and 4K needs its own permission. Everyone else sees just what they may use.
 
@@ -58,7 +62,7 @@ Requests are made as the Seerr user linked to your Jellyfin account, so your lim
 
 ## Discord status
 
-1. Create an application named Tidefin at <https://discord.com/developers/applications>. Friends see "Watching" and this name.
+1. Create an application named StinkerFin at <https://discord.com/developers/applications>. Friends see "Watching" and this name.
 2. Copy its Application ID into Settings > Discord and switch on "Show what I'm watching".
 3. Keep the Discord desktop app running, with activity sharing on in its Activity Privacy settings.
 
@@ -81,7 +85,7 @@ The installer is built on Linux (or WSL):
 ```sh
 rustup target add x86_64-pc-windows-gnu
 sudo apt install mingw-w64 nsis p7zip-full curl
-packaging/build.sh      # writes dist/Tidefin-Setup-<version>.exe
+packaging/build.sh      # writes dist/StinkerFin-Setup-<version>.exe
 ```
 
 `cargo test` runs the unit tests. On Linux, `cargo run` works for development when `libmpv2` is installed.
@@ -106,11 +110,11 @@ mpv renders into a child window of the app and also draws the controls. That kee
 
 ## Troubleshooting
 
-- `TIDEFIN_RENDERER=opengl` draws the interface with OpenGL instead of Direct3D 12. The app also switches by itself when Direct3D 12 isn't available.
-- `TIDEFIN_MPV_LOG=<file>` writes a player log. **It contains your access token**, so remove that before sharing it.
-- `TIDEFIN_MPV_OPTIONS="hwdec=no;vo=gpu"` overrides mpv options.
+- `STINKERFIN_RENDERER=opengl` draws the interface with OpenGL instead of Direct3D 12. The app also switches by itself when Direct3D 12 isn't available.
+- `STINKERFIN_MPV_LOG=<file>` writes a player log. **It contains your access token**, so remove that before sharing it.
+- `STINKERFIN_MPV_OPTIONS="hwdec=no;vo=gpu"` overrides mpv options.
 
-Settings are in `%LOCALAPPDATA%\Tidefin`. The access token and keys are encrypted for your Windows account.
+Settings are in `%LOCALAPPDATA%\StinkerFin`. The access token and keys are encrypted for your Windows account.
 
 ## License
 

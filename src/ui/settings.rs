@@ -146,7 +146,7 @@ fn discord(ui: &mut Ui, cx: &mut Cx) {
     let (color, text) = match &cx.discord {
         _ if id.is_empty() => (
             theme::MUTED,
-            "Create an application named Tidefin on the page below, then paste its Application ID here.".to_owned(),
+            "Create an application named StinkerFin on the page below, then paste its Application ID here.".to_owned(),
         ),
         _ if !is_app_id(id) => (theme::WARN, "That ID isn't complete.".to_owned()),
         Status::Connected => (theme::accent(), "Connected to Discord".to_owned()),

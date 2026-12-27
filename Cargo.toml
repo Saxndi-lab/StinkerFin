@@ -1,6 +1,6 @@
 [package]
-name = "tidefin"
-version = "0.3.1"
+name = "stinkerfin"
+version = "0.3.2"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-or-later"
@@ -24,7 +24,9 @@ ureq = { version = "3", features = ["json", "platform-verifier"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
+    "Win32_Devices_Display",
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security_Cryptography",
     "Win32_System_Com",
     "Win32_System_Power",

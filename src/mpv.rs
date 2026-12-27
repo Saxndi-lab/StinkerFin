@@ -160,6 +160,8 @@ pub struct State {
     pub tracks: Vec<Track>,
     pub ended: Option<Ended>,
     pub video: VideoParams,
+    /// After filters.
+    pub picture: VideoParams,
     pub hwdec: String,
     pub video_codec: String,
     pub audio_codec: String,
@@ -189,9 +191,10 @@ pub struct Mpv {
 /// Observed properties whose changes need a redraw.
 const FLAGS: [&str; 3] = ["pause", "paused-for-cache", "seeking"];
 const NUMBERS: [&str; 4] = ["time-pos", "duration", "demuxer-cache-time", "speed"];
-const STRINGS: [&str; 8] = [
+const STRINGS: [&str; 9] = [
     "track-list",
     "video-params",
+    "video-out-params",
     "hwdec-current",
     "video-codec",
     "audio-codec",
@@ -307,6 +310,58 @@ impl Mpv {
     }
 }
 
+/// Whether HDR is on in Windows for the screen that shows `window`.
+#[cfg(windows)]
+pub fn hdr_is_on(window: i64) -> bool {
+    use windows_sys::Win32::Devices::Display::*;
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow};
+    // SAFETY: plain calls with buffers of the sizes that are passed along.
+    unsafe {
+        let mut monitor: MONITORINFOEXW = std::mem::zeroed();
+        monitor.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        let screen = MonitorFromWindow(window as _, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(screen, &raw mut monitor as _) == 0 {
+            return false;
+        }
+        let (mut paths, mut modes) = (0, 0);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes) != 0 {
+            return false;
+        }
+        let mut path: Vec<DISPLAYCONFIG_PATH_INFO> = vec![std::mem::zeroed(); paths as usize];
+        let mut mode: Vec<DISPLAYCONFIG_MODE_INFO> = vec![std::mem::zeroed(); modes as usize];
+        let (p, m) = (path.as_mut_ptr(), mode.as_mut_ptr());
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut paths, p, &mut modes, m, std::ptr::null_mut()) != 0 {
+            return false;
+        }
+        path.iter().take(paths as usize).any(|path| {
+            let mut source: DISPLAYCONFIG_SOURCE_DEVICE_NAME = std::mem::zeroed();
+            source.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                adapterId: path.sourceInfo.adapterId,
+                id: path.sourceInfo.id,
+            };
+            let mut color: DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO = std::mem::zeroed();
+            color.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+                size: size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>() as u32,
+                adapterId: path.targetInfo.adapterId,
+                id: path.targetInfo.id,
+            };
+            // Bit 1: on. Bit 2: only used for wide colours, not for HDR.
+            DisplayConfigGetDeviceInfo(&mut source.header) == 0
+                && source.viewGdiDeviceName == monitor.szDevice
+                && DisplayConfigGetDeviceInfo(&mut color.header) == 0
+                && color.Anonymous.value & 0b110 == 0b010
+        })
+    }
+}
+
+#[cfg(not(windows))]
+pub fn hdr_is_on(_window: i64) -> bool {
+    false
+}
+
 impl Drop for Mpv {
     fn drop(&mut self) {
         // The event thread sees the shutdown event and destroys the handle there:
@@ -395,6 +450,7 @@ unsafe fn apply_property(prop: &EventProperty, s: &mut State) -> bool {
                 match name {
                     "track-list" => s.tracks = serde_json::from_str(&v).unwrap_or_default(),
                     "video-params" => s.video = serde_json::from_str(&v).unwrap_or_default(),
+                    "video-out-params" => s.picture = serde_json::from_str(&v).unwrap_or_default(),
                     "hwdec-current" => s.hwdec = v,
                     "video-codec" => s.video_codec = v,
                     "audio-codec" => s.audio_codec = v,

@@ -16,9 +16,12 @@ mod tasks;
 mod ui;
 mod web;
 
-pub const APP_NAME: &str = "Tidefin";
+pub const APP_NAME: &str = "StinkerFin";
 
-const RENDERER: &str = "TIDEFIN_RENDERER";
+/// The smallest window, apart from the mini player.
+pub const MIN_SIZE: [f32; 2] = [640.0, 480.0];
+
+const RENDERER: &str = "STINKERFIN_RENDERER";
 
 fn main() {
     mpv::preload();
@@ -38,7 +41,7 @@ fn main() {
             .with_app_id(APP_NAME)
             .with_icon(icon)
             .with_inner_size([1360.0, 840.0])
-            .with_min_inner_size([640.0, 480.0]),
+            .with_min_inner_size(MIN_SIZE),
         renderer: if compatible { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
         wgpu_options,
         centered: true,

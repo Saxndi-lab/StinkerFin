@@ -12,14 +12,14 @@ use egui_phosphor::regular as icon;
 use serde_json::{Value, json};
 
 use crate::api::{
-    Client, Item, MediaSource, MediaStream, PlaybackRequest, Segment, SubtitleChoice, TrackChoice, Trickplay, secs_to_ticks,
+    Client, Item, MediaSource, MediaStream, PlaybackRequest, RemoteSubtitle, Segment, SubtitleChoice, TrackChoice, Trickplay, secs_to_ticks,
     ticks_to_secs,
 };
 use crate::ass::{Align, Canvas, WHITE, ellipsize, rect};
 use crate::cast::{self, Device};
 use crate::config::Settings;
 use crate::discord::Presence;
-use crate::mpv::{Ended, Mpv, State, Track, exe_dir};
+use crate::mpv::{Ended, Mpv, State, Track, VideoParams, exe_dir, hdr_is_on};
 use crate::syncplay::{Playback, Wish};
 use crate::tasks::Load;
 use crate::ui::theme;
@@ -35,6 +35,45 @@ const QUALITIES: [(i64, &str); 7] = [
     (10_000_000, "10 Mbit/s"),
     (4_000_000, "4 Mbit/s"),
     (2_000_000, "2 Mbit/s"),
+];
+/// What the server calls each language, and its name.
+const LANGUAGES: [(&str, &str); 36] = [
+    ("eng", "English"),
+    ("ara", "Arabic"),
+    ("bul", "Bulgarian"),
+    ("cat", "Catalan"),
+    ("chi", "Chinese"),
+    ("hrv", "Croatian"),
+    ("cze", "Czech"),
+    ("dan", "Danish"),
+    ("dut", "Dutch"),
+    ("est", "Estonian"),
+    ("fin", "Finnish"),
+    ("fre", "French"),
+    ("ger", "German"),
+    ("gre", "Greek"),
+    ("heb", "Hebrew"),
+    ("hin", "Hindi"),
+    ("hun", "Hungarian"),
+    ("ind", "Indonesian"),
+    ("ita", "Italian"),
+    ("jpn", "Japanese"),
+    ("kor", "Korean"),
+    ("lav", "Latvian"),
+    ("lit", "Lithuanian"),
+    ("nor", "Norwegian"),
+    ("per", "Persian"),
+    ("pol", "Polish"),
+    ("por", "Portuguese"),
+    ("rum", "Romanian"),
+    ("rus", "Russian"),
+    ("srp", "Serbian"),
+    ("slo", "Slovak"),
+    ("slv", "Slovenian"),
+    ("spa", "Spanish"),
+    ("swe", "Swedish"),
+    ("tur", "Turkish"),
+    ("ukr", "Ukrainian"),
 ];
 /// Generous, because a server may need a while to start converting a file.
 const START_LIMIT: Duration = Duration::from_secs(45);
@@ -73,7 +112,20 @@ enum Menu {
     Speed,
     Quality,
     Devices,
+    /// Subtitles on the internet.
+    FindSubtitles,
+    Languages,
 }
+
+/// The window as it was before it became the mini player.
+struct Mini {
+    before: Rect,
+    maximized: bool,
+    /// Where the picture was pressed, until the window is dragged.
+    pressed: Option<Pos2>,
+}
+
+const MINI_WIDTH: f32 = 480.0;
 
 pub enum Outcome {
     Continue,
@@ -95,7 +147,7 @@ pub struct Player {
     client: Arc<Client>,
     reporter: Reporter,
     settings: Settings,
-    pub volume: f64,
+    volume: f64,
     muted: bool,
     queue: Vec<Item>,
     choice: TrackChoice,
@@ -111,15 +163,31 @@ pub struct Player {
     group: Option<Together>,
     wishes: Vec<Wish>,
     message: Option<(String, Instant)>,
+    /// How much later than intended subtitles are shown, in seconds.
+    subtitle_delay: f64,
+    found: Load<Vec<RemoteSubtitle>>,
+    adding: Load<(MediaSource, i64)>,
 
     // Controls
+    /// The filter for NVIDIA cards that is in use, and since when the picture has had its size.
+    rtx: String,
+    rtx_size: (Vec2, Instant),
+    window: i64,
+    hdr_seen: Cell<(bool, Option<Instant>)>,
+
     menu: Option<Menu>,
     menu_scroll: usize,
+    /// The row picked with the arrow keys.
+    menu_row: Option<usize>,
+    /// Enter, or how far a value was changed, on that row.
+    menu_enter: bool,
+    menu_step: f64,
     show_stats: bool,
     last_activity: f64,
     last_pointer: Option<Pos2>,
     dragging_seek: Option<f64>,
     dragging_volume: bool,
+    mini: Option<Mini>,
     fullscreen: bool,
     entered_fullscreen: bool,
     pending_seek: Option<(f64, Instant)>,
@@ -283,11 +351,11 @@ fn mpv_options(settings: &Settings) -> Vec<(&'static str, String)> {
         o.push(("osd-fonts-dir", dir.clone()));
         o.push(("sub-fonts-dir", dir));
     }
-    if let Some(path) = std::env::var_os("TIDEFIN_MPV_LOG") {
+    if let Some(path) = std::env::var_os("STINKERFIN_MPV_LOG") {
         o.push(("log-file", path.to_string_lossy().into_owned()));
     }
-    // For troubleshooting, such as TIDEFIN_MPV_OPTIONS="vo=gpu;hwdec=no".
-    if let Ok(extra) = std::env::var("TIDEFIN_MPV_OPTIONS") {
+    // For troubleshooting, such as STINKERFIN_MPV_OPTIONS="vo=gpu;hwdec=no".
+    if let Ok(extra) = std::env::var("STINKERFIN_MPV_OPTIONS") {
         for (name, value) in extra.split(';').filter_map(|kv| kv.split_once('=')) {
             o.push((String::leak(name.trim().to_owned()), value.trim().to_owned()));
         }
@@ -334,13 +402,24 @@ impl Player {
             group: None,
             wishes: vec![],
             message: None,
+            subtitle_delay: 0.0,
+            found: Load::default(),
+            adding: Load::default(),
+            rtx: String::new(),
+            rtx_size: (Vec2::ZERO, Instant::now()),
+            window,
+            hdr_seen: Cell::default(),
             menu: None,
             menu_scroll: 0,
+            menu_row: None,
+            menu_enter: false,
+            menu_step: 0.0,
             show_stats: false,
             last_activity: ctx.input(|i| i.time),
             last_pointer: None,
             dragging_seek: None,
             dragging_volume: false,
+            mini: None,
             fullscreen: ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
             entered_fullscreen: false,
             pending_seek: None,
@@ -385,6 +464,9 @@ impl Player {
         let loaded_before = self.mpv.state().loaded;
         self.mpv.load(&p.url, &[("start", &format!("{:.3}", p.start)), ("aid", &aid), ("sid", &sid)]);
 
+        // What was found belongs to the item before.
+        self.found = Load::default();
+        self.adding = Load::default();
         self.queue = p.queue;
         self.sheets.clear();
         self.pending_seek = None;
@@ -401,6 +483,49 @@ impl Player {
             reported_start: false,
             opened: Instant::now(),
         });
+    }
+
+    /// Shifts the subtitles, by a tenth of a second at the least.
+    fn delay_subtitles(&mut self, by: f64) {
+        self.subtitle_delay = ((self.subtitle_delay + by) * 10.0).round() / 10.0;
+        self.mpv.set("sub-delay", &format!("{:.1}", self.subtitle_delay));
+    }
+
+    fn find_subtitles(&mut self, ctx: &egui::Context) {
+        let Some(cur) = &self.current else { return };
+        let (client, item, language) =
+            (self.client.clone(), cur.item.id.clone(), self.settings.subtitle_language.clone());
+        self.found = Load::start(ctx, move || client.find_subtitles(&item, &language));
+        self.open_menu(Menu::FindSubtitles);
+    }
+
+    fn add_subtitles(&mut self, ctx: &egui::Context, id: String) {
+        let Some(cur) = &self.current else { return };
+        let (client, item, source) = (self.client.clone(), cur.item.id.clone(), cur.source.clone());
+        self.adding = Load::start(ctx, move || client.add_subtitles(&item, &source, &id));
+    }
+
+    /// Shows subtitles that were just added to the file.
+    fn subtitles_arrived(&mut self, ctx: &egui::Context) {
+        if let Some(e) = self.adding.error.take() {
+            return self.say(e);
+        }
+        let Some((source, new)) = self.adding.value.take() else { return };
+        self.delay_subtitles(-self.subtitle_delay);
+        let Some(cur) = &mut self.current else { return };
+        if cur.transcoding {
+            // The server may be drawing others into the picture.
+            return self.restart(ctx, true, None, Some(new));
+        }
+        // The new file changes the numbers of the tracks after it.
+        let old = std::mem::replace(&mut cur.source, source);
+        cur.source.default_audio_stream_index = same_track(&old, &cur.source, old.default_audio_stream_index);
+        cur.source.default_subtitle_stream_index = Some(new);
+        if let Some((m, url)) = external_subtitles(&cur.source, false).find(|(m, _)| m.index == new) {
+            let language = m.language.as_deref().unwrap_or("");
+            self.mpv.command(&["sub-add", &self.client.absolute(url), "select", external_title(m), language]);
+        }
+        self.say("Subtitles added".into());
     }
 
     /// What to show on Discord, or `None` before the first frame.
@@ -420,9 +545,13 @@ impl Player {
         })
     }
 
-    /// The streaming limit in use, which the quality menu may have changed.
-    pub fn max_bitrate(&self) -> i64 {
-        self.settings.max_bitrate
+    /// Puts what was changed in the menus into the app's settings.
+    pub fn keep_choices(&self, settings: &mut Settings) {
+        settings.volume = self.volume;
+        settings.max_bitrate = self.settings.max_bitrate;
+        settings.subtitle_language.clone_from(&self.settings.subtitle_language);
+        settings.rtx_upscaling = self.settings.rtx_upscaling;
+        settings.rtx_hdr = self.settings.rtx_hdr;
     }
 
     /// What another device needs to go on from here: the item, position and tracks.
@@ -471,6 +600,7 @@ impl Player {
             return false;
         }
         self.finish_current();
+        self.delay_subtitles(-self.subtitle_delay);
         self.queue.remove(0);
         self.tried_transcoding = false;
         let req = OpenRequest {
@@ -491,6 +621,7 @@ impl Player {
     /// Plays something else instead, as the group does.
     pub fn open_other(&mut self, ctx: &egui::Context, id: String, start: f64, choice: TrackChoice) {
         self.finish_current();
+        self.delay_subtitles(-self.subtitle_delay);
         self.tried_transcoding = false;
         self.choice = choice.clone();
         let item = Item { id, ..Default::default() };
@@ -575,6 +706,9 @@ impl Player {
                 return Outcome::Failed(e);
             }
         }
+        if self.adding.poll() {
+            self.subtitles_arrived(ctx);
+        }
         if let Some(device) = self.cast_to.take() {
             return Outcome::Cast(device);
         }
@@ -644,6 +778,7 @@ impl Player {
     /// Ends the session and returns the final progress report, which is still being sent.
     pub fn close(mut self, ctx: &egui::Context) -> Reported {
         self.finish_current();
+        self.leave_mini(ctx);
         if self.entered_fullscreen && self.fullscreen {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
         }
@@ -708,6 +843,15 @@ fn selected_streams(source: &MediaSource, transcoding: bool, tracks: &[Track]) -
     (audio, subtitle)
 }
 
+/// The number in `now` of an audio track of the file that had number `index` in `old`.
+fn same_track(old: &MediaSource, now: &MediaSource, index: Option<i64>) -> Option<i64> {
+    let audio = |s: &MediaSource| {
+        s.media_streams.iter().filter(|m| m.kind == "Audio" && !m.is_external).map(|m| m.index).collect::<Vec<_>>()
+    };
+    let n = audio(old).iter().position(|i| Some(*i) == index)?;
+    audio(now).get(n).copied()
+}
+
 /// Whether the server is drawing the chosen subtitles into the picture.
 fn burned_in(source: &MediaSource, transcoding: bool) -> bool {
     transcoding
@@ -762,19 +906,47 @@ struct MenuRow {
     action: MenuAction,
 }
 
+impl MenuRow {
+    /// A row that opens something or only says something.
+    fn plain(label: impl Into<String>, action: MenuAction) -> Self {
+        Self { label: label.into(), detail: String::new(), selected: false, action }
+    }
+}
+
 #[derive(Clone)]
 enum MenuAction {
     Set(&'static str, String),
     ServerAudio(i64),
     ServerSubtitle(i64),
     Quality(i64),
+    RtxUpscaling,
+    RtxHdr,
     Device(Box<Device>),
+    Open(Menu),
+    FindSubtitles,
+    AddSubtitles(String),
+    Language(&'static str),
+    /// Has buttons to change the value.
+    Delay,
+    Nothing,
 }
+
+/// The buttons that shift subtitles, in seconds.
+const DELAYS: [(f64, &str); 4] =
+    [(-1.0, icon::CARET_DOUBLE_LEFT), (-0.1, icon::CARET_LEFT), (0.1, icon::CARET_RIGHT), (1.0, icon::CARET_DOUBLE_RIGHT)];
 
 pub fn format_time(secs: f64) -> String {
     let t = secs.max(0.0) as u64;
     let (h, m, s) = (t / 3600, t / 60 % 60, t % 60);
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+fn delay_text(delay: f64) -> String {
+    match delay {
+        d if d > 0.0 => format!("{d:.1} s later"),
+        d if d < 0.0 => format!("{:.1} s earlier", -d),
+        _ => "On time".into(),
+    }
 }
 
 pub fn format_bitrate(bits: i64) -> String {
@@ -832,7 +1004,66 @@ impl Player {
         self.mpv.set("mute", if self.muted { "yes" } else { "no" });
     }
 
+    /// Shrinks the window to the picture and keeps it above other apps.
+    fn enter_mini(&mut self, ctx: &egui::Context) {
+        if self.fullscreen {
+            self.toggle_fullscreen(ctx);
+        }
+        self.close_menu();
+        self.show_stats = false;
+        let (outer, inner, maximized) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.outer_rect, v.inner_rect.map_or(i.viewport_rect().size(), |r| r.size()), v.maximized)
+        });
+        let maximized = maximized.unwrap_or(false);
+        let corner = outer.map(|r| r.min);
+        self.mini = Some(Mini {
+            before: Rect::from_min_size(corner.unwrap_or(Pos2::ZERO), inner),
+            maximized,
+            pressed: None,
+        });
+        let v = &self.mpv.state().video;
+        let shape = if v.w > 0 && v.h > 0 { (v.h as f32 / v.w as f32).clamp(0.4, 1.2) } else { 9.0 / 16.0 };
+        let size = vec2(MINI_WIDTH, (MINI_WIDTH * shape).round());
+        if maximized {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+        }
+        for command in [
+            ViewportCommand::Decorations(false),
+            ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop),
+            ViewportCommand::MinInnerSize(vec2(240.0, 120.0)),
+            ViewportCommand::InnerSize(size),
+        ] {
+            ctx.send_viewport_cmd(command);
+        }
+        // In the corner of the old window, which is on the right screen for sure.
+        if let Some(r) = outer {
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(r.max - size - vec2(24.0, 24.0)));
+        }
+    }
+
+    fn leave_mini(&mut self, ctx: &egui::Context) {
+        let Some(mini) = self.mini.take() else { return };
+        for command in [
+            ViewportCommand::WindowLevel(egui::WindowLevel::Normal),
+            ViewportCommand::Decorations(true),
+            ViewportCommand::InnerSize(mini.before.size()),
+            ViewportCommand::OuterPosition(mini.before.min),
+            ViewportCommand::MinInnerSize(crate::MIN_SIZE.into()),
+        ] {
+            ctx.send_viewport_cmd(command);
+        }
+        if mini.maximized {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+        }
+    }
+
+    fn toggle_mini(&mut self, ctx: &egui::Context) {
+        if self.mini.is_some() { self.leave_mini(ctx) } else { self.enter_mini(ctx) }
+    }
+
     fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
+        self.leave_mini(ctx);
         self.fullscreen = !self.fullscreen;
         self.entered_fullscreen = self.fullscreen;
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
@@ -871,6 +1102,21 @@ impl Player {
         for key in pressed {
             let mut show = true;
             match key {
+                Key::ArrowUp | Key::ArrowDown if self.menu.is_some() => {
+                    let down = key == Key::ArrowDown;
+                    // Drawing keeps this within the menu.
+                    self.menu_row = Some(match self.menu_row {
+                        Some(n) if down => n + 1,
+                        Some(n) => n.saturating_sub(1),
+                        None => self.menu_scroll,
+                    });
+                }
+                Key::ArrowLeft if self.menu_row.is_some() => self.menu_step = -0.1,
+                Key::ArrowRight if self.menu_row.is_some() => self.menu_step = 0.1,
+                Key::Enter if self.menu_row.is_some() => self.menu_enter = true,
+                Key::Enter => self.toggle_pause(),
+                Key::Z => self.nudge_subtitles(-0.1),
+                Key::X => self.nudge_subtitles(0.1),
                 Key::Space | Key::K => self.toggle_pause(),
                 Key::ArrowLeft => self.skip(-10.0),
                 Key::ArrowRight => self.skip(10.0),
@@ -881,6 +1127,9 @@ impl Player {
                 Key::Home => self.seek_to(0.0),
                 Key::M => self.toggle_mute(),
                 Key::F | Key::F11 => self.toggle_fullscreen(ctx),
+                Key::P => self.toggle_mini(ctx),
+                // The mini player has no room for these.
+                Key::I | Key::A | Key::C | Key::Q if self.mini.is_some() => {}
                 Key::I => self.show_stats = !self.show_stats,
                 Key::A => self.toggle_menu(Menu::Audio),
                 Key::C => self.toggle_menu(Menu::Subtitles),
@@ -894,7 +1143,8 @@ impl Player {
                         self.seek_to(end);
                     }
                 }
-                Key::Escape if self.menu.is_some() => self.menu = None,
+                Key::Escape | Key::Backspace if self.menu.is_some() => self.close_menu(),
+                Key::Escape if self.mini.is_some() => self.leave_mini(ctx),
                 Key::Escape if self.fullscreen => self.toggle_fullscreen(ctx),
                 Key::Escape | Key::Backspace | Key::BrowserBack => self.wants_close = true,
                 _ => show = false,
@@ -905,9 +1155,28 @@ impl Player {
         }
     }
 
+    fn nudge_subtitles(&mut self, by: f64) {
+        self.delay_subtitles(by);
+        self.say(format!("Subtitles {}", delay_text(self.subtitle_delay)));
+    }
+
     fn toggle_menu(&mut self, menu: Menu) {
-        self.menu = (self.menu != Some(menu)).then_some(menu);
+        if self.menu == Some(menu) {
+            self.close_menu();
+        } else {
+            self.open_menu(menu);
+        }
+    }
+
+    fn open_menu(&mut self, menu: Menu) {
+        self.menu = Some(menu);
         self.menu_scroll = 0;
+        self.menu_row = None;
+    }
+
+    fn close_menu(&mut self) {
+        self.menu = None;
+        self.menu_row = None;
     }
 
     /// Handles input and redraws the controls.
@@ -961,6 +1230,7 @@ impl Player {
         if pointer.pos != self.last_pointer || pointer.pressed || wheel != 0.0 {
             self.last_pointer = pointer.pos;
             self.last_activity = now;
+            self.menu_row = None;
         }
 
         let s = self.mpv.state().clone();
@@ -971,6 +1241,8 @@ impl Player {
         {
             self.pending_seek = None;
         }
+
+        self.enhance(&s, size);
 
         let loading = !s.started || self.preparing.is_loading();
         let held = s.paused || loading || self.menu.is_some() || self.dragging_seek.is_some() || self.dragging_volume;
@@ -992,7 +1264,9 @@ impl Player {
         // Scale the controls with the display, and shrink them in small windows.
         let k = ppp * (area.width() / 900.0).clamp(0.7, 1.0);
         let mut canvas = Canvas::new(opacity);
-        if opacity > 0.0 {
+        if self.mini.is_some() {
+            self.draw_mini(&ctx, &mut canvas, &s, &pointer, size, ppp, wheel, visible);
+        } else if opacity > 0.0 {
             self.draw_controls(&ctx, &mut canvas, &s, &pointer, size, k, wheel, visible);
         } else {
             self.hide_thumb();
@@ -1024,6 +1298,53 @@ impl Player {
         self.present(canvas.finish(), size);
     }
 
+    fn hdr_screen(&self) -> bool {
+        // Asking Windows takes a moment, so not for every frame.
+        let (mut on, at) = self.hdr_seen.get();
+        if at.is_none_or(|at| at.elapsed() > Duration::from_secs(2)) {
+            on = self.settings.hdr_output && hdr_is_on(self.window);
+            self.hdr_seen.set((on, Some(Instant::now())));
+        }
+        on
+    }
+
+    /// The switches for NVIDIA cards, with the reason if one does nothing right now.
+    fn rtx_rows(&self, s: &State) -> [MenuRow; 2] {
+        let row = |label: &str, on: bool, idle: &str, action| MenuRow {
+            label: label.into(),
+            detail: if on { idle.into() } else { String::new() },
+            selected: on,
+            action,
+        };
+        let is_hdr = matches!(s.video.gamma.as_deref(), Some("pq" | "hlg"));
+        let sharp = !is_hdr && s.started && rtx_filter(&s.video, self.rtx_size.0, true, false).is_empty();
+        let idle = if is_hdr { "Not for HDR" } else if sharp { "Sharp already" } else { "" };
+        let upscaling = row("RTX upscaling", self.settings.rtx_upscaling, idle, MenuAction::RtxUpscaling);
+        let idle = if is_hdr { "HDR already" } else if !self.hdr_screen() { "HDR is off" } else { "" };
+        [upscaling, row("RTX HDR", self.settings.rtx_hdr, idle, MenuAction::RtxHdr)]
+    }
+
+    /// Keeps the filter for NVIDIA cards in line with the video and the window.
+    fn enhance(&mut self, s: &State, size: Vec2) {
+        let wanted = self.settings.rtx_upscaling || self.settings.rtx_hdr || !self.rtx.is_empty();
+        if !wanted || !cfg!(windows) || !s.started {
+            return;
+        }
+        if self.rtx_size.0 != size {
+            self.rtx_size = (size, Instant::now());
+        }
+        // Not while the window is being resized, because each change interrupts the video.
+        if self.rtx_size.1.elapsed() < Duration::from_millis(400) {
+            return;
+        }
+        let hdr = self.settings.rtx_hdr && self.hdr_screen();
+        let filter = rtx_filter(&s.video, size, self.settings.rtx_upscaling, hdr);
+        if filter != self.rtx {
+            self.mpv.command(&["vf", "set", &filter]);
+            self.rtx = filter;
+        }
+    }
+
     fn present(&mut self, ass: String, size: Vec2) {
         if ass == self.drawn && size == self.drawn_size {
             return;
@@ -1033,6 +1354,96 @@ impl Player {
         self.mpv.command(&["osd-overlay", "1", format, &ass, &w, &h, "0", "no", "no"]);
         self.drawn = ass;
         self.drawn_size = size;
+    }
+
+    /// The mini player: a few controls over a picture that moves the window.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_mini(
+        &mut self,
+        ctx: &egui::Context,
+        c: &mut Canvas,
+        s: &State,
+        ptr: &Pointer,
+        size: Vec2,
+        k: f32,
+        wheel: f32,
+        interactive: bool,
+    ) {
+        if wheel != 0.0 {
+            self.set_volume(self.volume + 5.0 * wheel.signum() as f64);
+        }
+        // Without a frame, the edges have to be made to resize the window.
+        let edge = ptr.pos.filter(|_| self.dragging_seek.is_none()).and_then(|p| resize_edge(p, size, 7.0 * k));
+        if let Some((direction, cursor)) = edge {
+            ctx.set_cursor_icon(cursor);
+            if ptr.pressed {
+                ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
+            }
+        }
+        c.shadow(rect(-60.0 * k, -50.0 * k, size.x + 120.0 * k, 80.0 * k), 0, 0.7, 26.0 * k);
+        c.shadow(rect(-60.0 * k, size.y - 34.0 * k, size.x + 120.0 * k, 90.0 * k), 0, 0.8, 26.0 * k);
+        let middle = (size / 2.0).to_pos2();
+        let buttons = [
+            (pos2(24.0 * k, 24.0 * k), 34.0, icon::ARROWS_OUT_SIMPLE),
+            (pos2(size.x - 24.0 * k, 24.0 * k), 34.0, icon::X),
+            (middle - vec2(64.0 * k, 0.0), 42.0, icon::CLOCK_COUNTER_CLOCKWISE),
+            (middle, 58.0, if s.paused { icon::PLAY } else { icon::PAUSE }),
+            (middle + vec2(64.0 * k, 0.0), 42.0, icon::CLOCK_CLOCKWISE),
+        ];
+        let mut hit = None;
+        let mut handled = edge.is_some() || self.skip_button_hit(s, ptr, size, k * 0.7);
+        for (n, (at, d, glyph)) in buttons.into_iter().enumerate() {
+            let over = interactive && edge.is_none() && ptr.over(Rect::from_center_size(at, Vec2::splat(d * k)));
+            c.circle(at, d * k / 2.0, 0, if over { 0.75 } else { 0.45 });
+            c.icon(at, d * 0.52 * k, glyph, n == 3, WHITE, 0.95);
+            handled |= over;
+            if over && ptr.clicked {
+                hit = Some(n);
+            }
+        }
+
+        let bar = rect(14.0 * k, size.y - 16.0 * k, size.x - 28.0 * k, 4.0 * k);
+        let over_bar = interactive && s.duration > 0.0 && edge.is_none() && ptr.over(bar.expand2(vec2(4.0, 8.0) * k));
+        let at = ptr.pos.map(|p| ((p.x - bar.min.x) / bar.width()).clamp(0.0, 1.0) as f64 * s.duration);
+        if over_bar && ptr.pressed {
+            self.dragging_seek = at;
+        }
+        if let (Some(_), Some(t)) = (self.dragging_seek, at) {
+            handled = true;
+            self.dragging_seek = ptr.down.then_some(t);
+            if !ptr.down {
+                self.seek_to(t);
+            }
+        }
+        handled |= over_bar;
+        let shown = self.dragging_seek.unwrap_or_else(|| self.position(s.time));
+        let part = if s.duration > 0.0 { (shown / s.duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        c.rect(bar, 2.0 * k, WHITE, 0.3);
+        c.rect(rect(bar.min.x, bar.min.y, bar.width() * part, bar.height()), 2.0 * k, theme::accent_hex(), 1.0);
+
+        match hit {
+            Some(0) => self.leave_mini(ctx),
+            Some(1) => self.wants_close = true,
+            Some(2) => self.skip(-10.0),
+            Some(3) => self.toggle_pause(),
+            Some(4) => self.skip(10.0),
+            _ => {}
+        }
+        let Some(mini) = &mut self.mini else { return };
+        if ptr.pressed {
+            mini.pressed = ptr.pos.filter(|_| !handled);
+        }
+        if let (Some(from), Some(now)) = (mini.pressed, ptr.pos) {
+            if ptr.double_clicked {
+                self.leave_mini(ctx);
+            } else if ptr.clicked {
+                mini.pressed = None;
+                self.toggle_pause();
+            } else if from.distance(now) > 4.0 * k {
+                mini.pressed = None;
+                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1153,8 +1564,9 @@ impl Player {
             (1, icon::INFO, self.show_stats),
             (2, icon::GAUGE, self.menu == Some(Menu::Speed) || s.speed != 1.0),
             (5, icon::SLIDERS_HORIZONTAL, self.menu == Some(Menu::Quality) || self.settings.max_bitrate > 0),
-            (3, icon::SUBTITLES, self.menu == Some(Menu::Subtitles)),
+            (3, icon::SUBTITLES, matches!(self.menu, Some(Menu::Subtitles | Menu::FindSubtitles | Menu::Languages))),
             (4, icon::WAVEFORM, self.menu == Some(Menu::Audio)),
+            (7, icon::PICTURE_IN_PICTURE, false),
             (6, icon::SCREENCAST, self.menu == Some(Menu::Devices)),
         ] {
             // The group sets the speed, and can't follow to another device.
@@ -1173,6 +1585,7 @@ impl Player {
             Some(3) => self.toggle_menu(Menu::Subtitles),
             Some(4) => self.toggle_menu(Menu::Audio),
             Some(5) => self.toggle_menu(Menu::Quality),
+            Some(7) => self.enter_mini(ctx),
             Some(6) => {
                 self.toggle_menu(Menu::Devices);
                 let client = self.client.clone();
@@ -1243,7 +1656,7 @@ impl Player {
             }
             if ptr.clicked {
                 if self.menu.is_some() {
-                    self.menu = None;
+                    self.close_menu();
                 } else {
                     // A double click pauses and resumes, which cancels out.
                     self.toggle_pause();
@@ -1368,6 +1781,7 @@ impl Player {
                     selected: rate == self.settings.max_bitrate,
                     action: MenuAction::Quality(rate),
                 })
+                .chain(self.rtx_rows(s))
                 .collect(),
             Menu::Devices => self
                 .devices
@@ -1420,6 +1834,47 @@ impl Player {
                             }),
                     );
                 }
+                // Those in the picture can't move on their own.
+                if any && !burned {
+                    rows.push(MenuRow { detail: delay_text(self.subtitle_delay), ..MenuRow::plain("Timing", MenuAction::Delay) });
+                }
+                let adding = self.adding.is_loading();
+                rows.push(if adding {
+                    MenuRow::plain("Getting subtitles…", MenuAction::Nothing)
+                } else {
+                    MenuRow::plain("Search for more…", MenuAction::FindSubtitles)
+                });
+                rows
+            }
+            Menu::Languages => LANGUAGES
+                .iter()
+                .map(|(code, name)| MenuRow {
+                    selected: *code == self.settings.subtitle_language,
+                    ..MenuRow::plain(*name, MenuAction::Language(code))
+                })
+                .collect(),
+            Menu::FindSubtitles => {
+                let language = LANGUAGES.iter().find(|l| l.0 == self.settings.subtitle_language);
+                let language = language.map_or(self.settings.subtitle_language.as_str(), |l| l.1);
+                let mut rows = vec![MenuRow::plain(format!("Language: {language}"), MenuAction::Open(Menu::Languages))];
+                match (&self.found.value, &self.found.error) {
+                    (Some(found), _) if !found.is_empty() => rows.extend(found.iter().map(|f| MenuRow {
+                        detail: match (f.is_hash_match, f.download_count) {
+                            (Some(true), _) => "Best fit".into(),
+                            (_, Some(n)) if n >= 1000 => format!("{}k", n / 1000),
+                            (_, Some(n)) if n > 0 => n.to_string(),
+                            _ => String::new(),
+                        },
+                        ..MenuRow::plain(f.name.clone().unwrap_or_default(), MenuAction::AddSubtitles(f.id.clone()))
+                    })),
+                    (Some(_), _) => {
+                        rows.push(MenuRow::plain("Nothing found", MenuAction::Nothing));
+                        let hint = "Your server needs a subtitle plugin, such as Open Subtitles";
+                        rows.push(MenuRow::plain(hint, MenuAction::Nothing));
+                    }
+                    (_, Some(e)) => rows.push(MenuRow::plain(e, MenuAction::Nothing)),
+                    _ => rows.push(MenuRow::plain("Searching…", MenuAction::Nothing)),
+                }
                 rows
             }
         }
@@ -1465,9 +1920,11 @@ impl Player {
         let rows = self.menu_rows(menu, s).len().clamp(1, room.clamp(2, 10));
         let width = match menu {
             Menu::Speed => 170.0,
-            Menu::Quality => 230.0,
+            Menu::Quality => 290.0,
             Menu::Devices => 280.0,
-            Menu::Audio | Menu::Subtitles => 380.0,
+            Menu::Audio | Menu::Subtitles => 400.0,
+            Menu::FindSubtitles => 560.0,
+            Menu::Languages => 230.0,
         } * k;
         let height = (rows as f32 * Self::MENU_ROW + 16.0) * k;
         rect(size.x - 28.0 * k - width, bottom - height, width, height)
@@ -1486,6 +1943,7 @@ impl Player {
         wheel: f32,
     ) {
         self.devices.poll();
+        self.found.poll();
         let rows = self.menu_rows(menu, s);
         let visible = ((area.height() - 16.0 * k) / (Self::MENU_ROW * k)).round() as usize;
         let max_scroll = rows.len().saturating_sub(visible);
@@ -1493,6 +1951,11 @@ impl Player {
             self.menu_scroll = self.menu_scroll.saturating_sub(1);
         } else if wheel < 0.0 {
             self.menu_scroll += 1;
+        }
+        let (enter, step) = (std::mem::take(&mut self.menu_enter), std::mem::take(&mut self.menu_step));
+        if let Some(row) = &mut self.menu_row {
+            *row = (*row).min(rows.len().saturating_sub(1));
+            self.menu_scroll = self.menu_scroll.clamp((*row + 1).saturating_sub(visible), *row);
         }
         self.menu_scroll = self.menu_scroll.min(max_scroll);
 
@@ -1507,21 +1970,40 @@ impl Player {
             return;
         }
         let mut chosen = None;
+        let mut delay = 0.0;
         for (n, row) in rows.iter().skip(self.menu_scroll).take(visible).enumerate() {
             let y = area.min.y + 8.0 * k + n as f32 * Self::MENU_ROW * k;
             let r = rect(area.min.x + 8.0 * k, y, area.width() - 16.0 * k, Self::MENU_ROW * k);
-            if ptr.over(r) {
+            let picked = self.menu_row == Some(n + self.menu_scroll);
+            let inert = matches!(row.action, MenuAction::Nothing);
+            if !inert && (picked || self.menu_row.is_none() && ptr.over(r)) {
                 c.rect(r, 8.0 * k, WHITE, 0.1);
-                if ptr.clicked {
+                if picked && enter || ptr.over(r) && ptr.clicked {
                     chosen = Some(row.action.clone());
                 }
+            }
+            if matches!(row.action, MenuAction::Delay) {
+                delay = if picked { step } else { delay };
+                c.text(pos2(r.min.x + 34.0 * k, r.center().y), Align::Left, 14.0 * k, false, WHITE, 0.85, &row.label);
+                let value = pos2(r.max.x - 120.0 * k, r.center().y);
+                c.text(value, Align::Center, 13.0 * k, true, WHITE, 0.95, &row.detail);
+                for ((by, glyph), x) in DELAYS.iter().zip([-226.0, -196.0, -44.0, -14.0]) {
+                    let at = pos2(r.max.x + x * k, r.center().y);
+                    let over = ptr.over(Rect::from_center_size(at, Vec2::splat(30.0 * k)));
+                    if over {
+                        c.circle(at, 14.0 * k, WHITE, 0.16);
+                        delay = if ptr.clicked { *by } else { delay };
+                    }
+                    c.icon(at, 15.0 * k, glyph, false, WHITE, 0.9);
+                }
+                continue;
             }
             if row.selected {
                 c.icon(pos2(r.min.x + 16.0 * k, r.center().y), 16.0 * k, icon::CHECK, false, theme::accent_hex(), 1.0);
             }
-            let detail_w = if row.detail.is_empty() { 0.0 } else { 62.0 * k };
+            let detail_w = if row.detail.is_empty() { 0.0 } else { (row.detail.len() as f32 * 6.4).max(62.0) * k };
             let label = ellipsize(&row.label, 14.0 * k, r.width() - 48.0 * k - detail_w);
-            let alpha = if row.selected { 1.0 } else { 0.85 };
+            let alpha = if row.selected { 1.0 } else if inert { 0.55 } else { 0.85 };
             c.text(pos2(r.min.x + 34.0 * k, r.center().y), Align::Left, 14.0 * k, row.selected, WHITE, alpha, &label);
             if !row.detail.is_empty() {
                 let at = pos2(r.max.x - 10.0 * k, r.center().y);
@@ -1534,8 +2016,14 @@ impl Player {
             let at = (track_h - bar_h) * self.menu_scroll as f32 / max_scroll as f32;
             c.rect(rect(area.max.x - 6.0 * k, area.min.y + 12.0 * k + at, 3.0 * k, bar_h), 1.5 * k, WHITE, 0.35);
         }
-        if let Some(action) = chosen {
-            self.menu = None;
+        if delay != 0.0 {
+            self.delay_subtitles(delay);
+        }
+        if let Some(action) = chosen.filter(|a| !matches!(a, MenuAction::Delay)) {
+            // Switches leave the menu open.
+            if !matches!(action, MenuAction::RtxUpscaling | MenuAction::RtxHdr) {
+                self.close_menu();
+            }
             match action {
                 MenuAction::Set(name, value) => self.mpv.set(name, &value),
                 MenuAction::ServerAudio(i) => self.restart(ctx, true, Some(i), None),
@@ -1546,7 +2034,20 @@ impl Player {
                     self.restart(ctx, self.tried_transcoding, None, None);
                 }
                 MenuAction::Quality(_) => {}
+                MenuAction::RtxUpscaling => self.settings.rtx_upscaling ^= true,
+                MenuAction::RtxHdr => self.settings.rtx_hdr ^= true,
                 MenuAction::Device(device) => self.cast_to = Some(*device),
+                MenuAction::Open(menu) => self.open_menu(menu),
+                MenuAction::FindSubtitles => self.find_subtitles(ctx),
+                MenuAction::Language(code) => {
+                    self.settings.subtitle_language = code.into();
+                    self.find_subtitles(ctx);
+                }
+                MenuAction::AddSubtitles(id) => {
+                    self.add_subtitles(ctx, id);
+                    self.say("Getting subtitles…".into());
+                }
+                MenuAction::Delay | MenuAction::Nothing => {}
             }
         }
     }
@@ -1618,6 +2119,16 @@ impl Player {
                     v.hw_pixelformat.as_deref().or(v.pixelformat.as_deref()).unwrap_or("?")
                 ),
             ),
+            (
+                "RTX",
+                match (&s.picture, self.rtx.is_empty()) {
+                    (_, true) => "Off".into(),
+                    (p, _) => {
+                        let hdr = if p.gamma != v.gamma { "  HDR" } else { "" };
+                        format!("{}×{}{hdr}", p.w, p.h)
+                    }
+                },
+            ),
             ("Audio", s.audio_codec.clone()),
             (
                 "Output",
@@ -1639,6 +2150,43 @@ impl Player {
             c.text(pos2(area.min.x + 110.0 * k, y), Align::Left, 13.0 * k, false, WHITE, 0.95, &value);
         }
     }
+}
+
+/// Which edge or corner of a window of `size` is within `reach` of `p`.
+fn resize_edge(p: Pos2, size: Vec2, reach: f32) -> Option<(egui::ResizeDirection, CursorIcon)> {
+    use egui::ResizeDirection as D;
+    let (left, right) = (p.x < reach, p.x > size.x - reach);
+    let (top, bottom) = (p.y < reach, p.y > size.y - reach);
+    Some(match (left, right, top, bottom) {
+        (true, _, true, _) => (D::NorthWest, CursorIcon::ResizeNwSe),
+        (_, true, _, true) => (D::SouthEast, CursorIcon::ResizeNwSe),
+        (_, true, true, _) => (D::NorthEast, CursorIcon::ResizeNeSw),
+        (true, _, _, true) => (D::SouthWest, CursorIcon::ResizeNeSw),
+        (true, ..) => (D::West, CursorIcon::ResizeHorizontal),
+        (_, true, ..) => (D::East, CursorIcon::ResizeHorizontal),
+        (_, _, true, _) => (D::North, CursorIcon::ResizeVertical),
+        (.., true) => (D::South, CursorIcon::ResizeVertical),
+        _ => return None,
+    })
+}
+
+/// mpv's filter that has the driver scale the video up to `size` and turn it into HDR.
+fn rtx_filter(video: &VideoParams, size: Vec2, upscale: bool, hdr: bool) -> String {
+    // HDR and Dolby Vision keep their own colours, which the driver would change.
+    if video.w <= 0 || video.h <= 0 || matches!(video.gamma.as_deref(), Some("pq" | "hlg")) {
+        return String::new();
+    }
+    let fit = (size.x / video.w as f32).min(size.y / video.h as f32);
+    // In steps, so small changes of the window don't matter.
+    let scale = (fit * 10.0 - 0.1).ceil().min(40.0) / 10.0;
+    let mut options = vec![];
+    if upscale && scale > 1.0 {
+        options.push(format!("scale={scale}:scaling-mode=nvidia"));
+    }
+    if hdr {
+        options.push("nvidia-true-hdr=yes".into());
+    }
+    if options.is_empty() { String::new() } else { format!("d3d11vpp={}", options.join(":")) }
 }
 
 fn draw_spinner(c: &mut Canvas, center: Pos2, radius: f32, now: f64) {
@@ -1727,6 +2275,20 @@ mod tests {
         // Converted: one audio track, and every subtitle as a separate file.
         let tracks = [track("audio", "", false, true), track("sub", "English", true, true)];
         assert_eq!(selected_streams(&source, true, &tracks), (Some(2), Some(4)));
+    }
+
+    #[test]
+    fn rtx_only_touches_video_it_can_improve() {
+        let video = |w, h, gamma: &str| VideoParams { w, h, gamma: Some(gamma.into()), ..Default::default() };
+        let (full_hd, screen) = (video(1920, 1080, "bt.1886"), vec2(3840.0, 2160.0));
+        assert_eq!(rtx_filter(&full_hd, screen, true, false), "d3d11vpp=scale=2:scaling-mode=nvidia");
+        assert_eq!(
+            rtx_filter(&full_hd, vec2(2560.0, 1440.0), true, true),
+            "d3d11vpp=scale=1.4:scaling-mode=nvidia:nvidia-true-hdr=yes"
+        );
+        assert_eq!(rtx_filter(&full_hd, vec2(1920.0, 1080.0), true, false), "");
+        assert_eq!(rtx_filter(&full_hd, vec2(1280.0, 720.0), true, true), "d3d11vpp=nvidia-true-hdr=yes");
+        assert_eq!(rtx_filter(&video(1920, 1080, "pq"), screen, true, true), "");
     }
 
     #[test]

@@ -484,6 +484,23 @@ impl Title {
     }
 }
 
+/// Takes from each list in turn what can be requested, and every title only once.
+fn mix(lists: Vec<Vec<Title>>, watched: &[(i64, bool)]) -> Vec<Title> {
+    let mut out: Vec<Title> = vec![];
+    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+    let mut lists: Vec<_> = lists.into_iter().map(Vec::into_iter).collect();
+    for _ in 0..longest {
+        for title in lists.iter_mut().filter_map(Iterator::next) {
+            let key = (title.id, title.media_type == Kind::Tv);
+            let known = watched.contains(&key) || out.iter().any(|o| (o.id, o.media_type == Kind::Tv) == key);
+            if !known && title.poster_path.is_some() && title.availability() == Availability::Missing {
+                out.push(title);
+            }
+        }
+    }
+    out
+}
+
 fn remote_image(kind: &'static str, path: Option<&String>) -> Option<ImageRef> {
     path.map(|p| ImageRef { item: String::new(), kind, tag: p.clone() })
 }
@@ -552,6 +569,23 @@ impl Seerr {
 
     pub fn popular(&self, kind: Kind) -> Result<Vec<Title>> {
         self.list(if kind == Kind::Tv { "/discover/tv" } else { "/discover/movies" })
+    }
+
+    /// Titles that aren't in the library, going by what was watched: numbers at The Movie
+    /// Database, and whether each is a show.
+    pub fn suggestions(&self, watched: &[(i64, bool)]) -> Result<Vec<Title>> {
+        let mut lists = vec![];
+        for (id, is_show) in watched.iter().take(5) {
+            let path = if *is_show { "tv" } else { "movie" };
+            // Some titles have none, and one that is unknown shouldn't cost the whole row.
+            lists.push(self.list(&format!("/{path}/{id}/recommendations")).unwrap_or_default());
+        }
+        let mut found = mix(lists, watched);
+        if found.len() < 10 {
+            found = mix(vec![found, self.trending()?], watched);
+        }
+        found.truncate(20);
+        Ok(found)
     }
 
     pub fn details(&self, kind: Kind, id: i64) -> Result<Title> {
@@ -701,6 +735,20 @@ fn tidy_address(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggestions_leave_out_what_is_there_already() {
+        let title = |id, status| Title {
+            id,
+            poster_path: Some("/p.jpg".into()),
+            media_info: Some(MediaInfo { status, ..Default::default() }),
+            ..Default::default()
+        };
+        let bare = Title { poster_path: None, ..title(9, 0) };
+        let lists = vec![vec![title(1, 0), title(2, 5), title(3, 0)], vec![title(4, 0), title(1, 0), title(5, 2), bare]];
+        let ids: Vec<i64> = mix(lists, &[(3, false), (4, true)]).iter().map(|t| t.id).collect();
+        assert_eq!(ids, [1, 4]);
+    }
 
     #[test]
     fn addresses_are_tidied() {

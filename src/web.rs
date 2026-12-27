@@ -23,7 +23,7 @@ const WIKIPEDIA: &str = "https://en.wikipedia.org/w/api.php";
 
 fn get(url: &str, timeout: u64) -> Result<Vec<u8>, String> {
     let agent = make_agent(Duration::from_secs(timeout));
-    let version = concat!("Tidefin/", env!("CARGO_PKG_VERSION"));
+    let version = concat!("StinkerFin/", env!("CARGO_PKG_VERSION"));
     // The address may hold an API key, so it stays out of the message.
     let response = agent.get(url).header("User-Agent", version).call().map_err(|e| match e {
         ureq::Error::StatusCode(401) => "rejected".to_owned(),

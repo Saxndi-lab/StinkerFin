@@ -415,7 +415,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn status_is_shown_and_cleared() {
-        let (peer, path) = server("tidefin-test");
+        let (peer, path) = server("stinkerfin-test");
         let accept = |f: &std::fs::File| {
             use std::os::windows::io::AsRawHandle;
             // SAFETY: a valid pipe handle, used synchronously. It fails harmlessly
