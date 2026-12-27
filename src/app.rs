@@ -27,6 +27,7 @@ use crate::ui::syncplay::Groups;
 use crate::ui::theme::{self, Weight, font, icon_font};
 use crate::ui::widgets::{icon_button, icon_text};
 use crate::ui::{Action, Cx, settings};
+use crate::update::{self, Updater};
 
 enum Page {
     Home,
@@ -70,6 +71,7 @@ pub struct App {
     sync: Option<SyncPlay>,
     discord: Discord,
     seerr: Load<Arc<Seerr>>,
+    updates: Updater,
     window: i64,
     toast: Option<(String, f64)>,
 }
@@ -150,6 +152,8 @@ impl App {
         theme::install(ctx);
         ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
         let config = Config::load();
+        // The installer of the last update.
+        let _ = std::fs::remove_dir_all(crate::config::data_dir().join("update"));
         theme::apply(ctx, &config.settings.look);
         let repaint = ctx.clone();
         let discord = Discord::new(move || repaint.request_repaint());
@@ -164,6 +168,7 @@ impl App {
             sync: None,
             discord,
             seerr: Load::default(),
+            updates: Updater::default(),
             window: native_window(cc),
             toast: None,
         };
@@ -295,6 +300,8 @@ impl App {
                 self.discord.configure(s.discord, &s.discord_app_id);
                 self.config.save();
             }
+            Action::CheckForUpdate => self.updates.check(ctx, &self.config.settings.update_token),
+            Action::InstallUpdate => self.updates.install(ctx, &self.config.settings.update_token),
             Action::OpenTitle(title) => main.push(Page::Title(Box::new(TitlePage::new(*title)))),
             Action::Requested => {
                 main.home.reload_missing();
@@ -365,7 +372,7 @@ impl App {
             main.refresh(&ctx);
         }
 
-        sidebar(ui, main, self.config.settings.has_seerr());
+        let update = sidebar(ui, main, self.config.settings.has_seerr(), &self.updates);
 
         let mut cx = Cx {
             client: &main.client,
@@ -373,8 +380,12 @@ impl App {
             settings: &mut self.config.settings,
             discord: self.discord.status(),
             seerr: &self.seerr,
+            updates: &self.updates,
             actions: vec![],
         };
+        if update {
+            cx.actions.push(Action::InstallUpdate);
+        }
         let ask = self.cast.as_ref().and_then(|cast| self.cast_bar.ui(ui, &mut cx, cast));
         let deep = main.stack.len() > 2;
         let mut go_back = false;
@@ -519,7 +530,9 @@ fn view_icon(view: &Item) -> &'static str {
     }
 }
 
-fn sidebar(ui: &mut Ui, main: &mut SignedIn, has_seerr: bool) {
+/// Returns whether the update was chosen.
+fn sidebar(ui: &mut Ui, main: &mut SignedIn, has_seerr: bool, updates: &Updater) -> bool {
+    let mut update = false;
     let compact = ui.available_width() < 980.0;
     let width = if compact { 68.0 } else { 212.0 };
     let frame = egui::Frame::new().fill(theme::sidebar()).inner_margin(egui::Margin::symmetric(10, 16));
@@ -560,7 +573,8 @@ fn sidebar(ui: &mut Ui, main: &mut SignedIn, has_seerr: bool) {
             }
             ui.add_space(14.0);
             let settings_on = matches!(current, Page::Settings);
-            let room = (ui.available_height() - 144.0).max(60.0);
+            let below = if updates.available().is_some() { 190.0 } else { 144.0 };
+            let room = (ui.available_height() - below).max(60.0);
             egui::ScrollArea::vertical().max_height(room).auto_shrink([false, false]).show(ui, |ui| {
                 for view in main.views() {
                     let on = library == Some(Some(&view.id));
@@ -569,6 +583,13 @@ fn sidebar(ui: &mut Ui, main: &mut SignedIn, has_seerr: bool) {
                     }
                 }
             });
+            if let Some(found) = updates.available() {
+                let label = match updates.progress() {
+                    Some(done) => format!("Updating {:.0}%", done * 100.0),
+                    None => format!("Update to {}", found.version),
+                };
+                update = nav(ui, icon::ARROW_CIRCLE_UP, &label, true, compact);
+            }
             let on = matches!(current, Page::Groups(_));
             if nav(ui, icon::USERS_THREE, "SyncPlay", on, compact) {
                 go = Some(Page::Groups(Box::default()));
@@ -585,6 +606,7 @@ fn sidebar(ui: &mut Ui, main: &mut SignedIn, has_seerr: bool) {
             }
         },
     );
+    update
 }
 
 fn nav(ui: &mut Ui, glyph: &str, label: &str, on: bool, compact: bool) -> bool {
@@ -639,6 +661,15 @@ impl eframe::App for App {
         }
         self.watch_cast(ctx);
         self.follow_group(ctx);
+        let s = &self.config.settings;
+        match self.updates.tick(ctx, s.check_updates, &s.update_token).map(|i| i.and_then(|i| update::start(&i))) {
+            Some(Ok(())) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Some(Err(e)) => self.show_toast(ctx, e),
+            None => {}
+        }
+        if self.updates.progress().is_some() {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
         match &self.player {
             Some(p) if p.is_switching() => {}
             Some(p) => self.discord.show(p.presence()),

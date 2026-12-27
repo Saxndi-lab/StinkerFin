@@ -78,6 +78,12 @@ Scores need the title to have an IMDb number on your server.
 
 On the pages of titles to request, Seerr looks up the scores: IMDb and Rotten Tomatoes for movies, Rotten Tomatoes for shows. No OMDb key is needed there. What Seerr doesn't find comes from the sources above.
 
+## Updates
+
+StinkerFin looks for a newer release of this repository when it starts, and offers it in the sidebar. It downloads the installer, compares its checksum with the one GitHub lists, installs it and opens again.
+
+To publish a version, raise it in `Cargo.toml`, push, and run Actions > Release > Run workflow on GitHub. While the repository is private, the app needs a token to see the releases: create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) that has only this repository and only "Contents: Read-only", and paste it in Settings > Updates.
+
 ## Building
 
 The installer is built on Linux (or WSL):

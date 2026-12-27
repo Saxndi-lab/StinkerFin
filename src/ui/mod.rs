@@ -20,6 +20,7 @@ use crate::discord::Status;
 use crate::images::Images;
 use crate::seerr::{Seerr, Title};
 use crate::tasks::Load;
+use crate::update::Updater;
 
 /// What a page asks the app to do. Pages never change app state themselves.
 #[allow(clippy::large_enum_variant)] // Made a few times per click, never stored.
@@ -45,6 +46,8 @@ pub enum Action {
     ConnectSeerr,
     ForgetSeerr,
     SaveSettings,
+    CheckForUpdate,
+    InstallUpdate,
     SignOut,
 }
 
@@ -55,5 +58,6 @@ pub struct Cx<'a> {
     pub settings: &'a mut Settings,
     pub discord: Status,
     pub seerr: &'a Load<Arc<Seerr>>,
+    pub updates: &'a Updater,
     pub actions: Vec<Action>,
 }

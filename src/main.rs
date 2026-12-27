@@ -14,6 +14,7 @@ mod seerr;
 mod syncplay;
 mod tasks;
 mod ui;
+mod update;
 mod web;
 
 pub const APP_NAME: &str = "StinkerFin";

@@ -84,6 +84,10 @@ pub struct Settings {
     /// To search subtitles in, with three letters.
     pub subtitle_language: String,
     pub discord: bool,
+    pub check_updates: bool,
+    /// Lets the app see the releases while the repository is private.
+    #[serde(with = "secret_text")]
+    pub update_token: String,
     pub seerr_address: String,
     /// Gives full control over the Seerr server, so it is encrypted like the sign-in.
     #[serde(with = "secret_text")]
@@ -116,6 +120,8 @@ impl Default for Settings {
             subtitle_scale: 1.0,
             subtitle_language: "eng".into(),
             discord: false,
+            check_updates: true,
+            update_token: String::new(),
             discord_app_id: String::new(),
             seerr_address: String::new(),
             seerr_key: String::new(),

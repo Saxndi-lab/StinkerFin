@@ -117,10 +117,27 @@ enum Menu {
     Languages,
 }
 
-/// The window as it was before it became the mini player.
-struct Mini {
-    before: Rect,
+/// Where the window is, its size without the frame, and whether it is maximized.
+#[derive(Clone, Copy)]
+struct Placement {
+    rect: Rect,
     maximized: bool,
+}
+
+impl Placement {
+    fn now(ctx: &egui::Context) -> Self {
+        ctx.input(|i| {
+            let v = i.viewport();
+            let size = v.inner_rect.map_or(i.viewport_rect().size(), |r| r.size());
+            let corner = v.outer_rect.map_or(Pos2::ZERO, |r| r.min);
+            Self { rect: Rect::from_min_size(corner, size), maximized: v.maximized.unwrap_or(false) }
+        })
+    }
+}
+
+struct Mini {
+    /// The window as it was before.
+    before: Placement,
     /// Where the picture was pressed, until the window is dragged.
     pressed: Option<Pos2>,
 }
@@ -171,6 +188,7 @@ pub struct Player {
     // Controls
     /// The filter for NVIDIA cards that is in use, and since when the picture has had its size.
     rtx: String,
+    rtx_since: Instant,
     rtx_size: (Vec2, Instant),
     window: i64,
     hdr_seen: Cell<(bool, Option<Instant>)>,
@@ -188,6 +206,8 @@ pub struct Player {
     dragging_seek: Option<f64>,
     dragging_volume: bool,
     mini: Option<Mini>,
+    /// The window before it filled the screen.
+    windowed: Option<Placement>,
     fullscreen: bool,
     entered_fullscreen: bool,
     pending_seek: Option<(f64, Instant)>,
@@ -406,6 +426,7 @@ impl Player {
             found: Load::default(),
             adding: Load::default(),
             rtx: String::new(),
+            rtx_since: Instant::now(),
             rtx_size: (Vec2::ZERO, Instant::now()),
             window,
             hdr_seen: Cell::default(),
@@ -420,6 +441,7 @@ impl Player {
             dragging_seek: None,
             dragging_volume: false,
             mini: None,
+            windowed: None,
             fullscreen: ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
             entered_fullscreen: false,
             pending_seek: None,
@@ -1006,26 +1028,18 @@ impl Player {
 
     /// Shrinks the window to the picture and keeps it above other apps.
     fn enter_mini(&mut self, ctx: &egui::Context) {
+        let mut before = Placement::now(ctx);
         if self.fullscreen {
+            before = self.windowed.unwrap_or(before);
             self.toggle_fullscreen(ctx);
         }
         self.close_menu();
         self.show_stats = false;
-        let (outer, inner, maximized) = ctx.input(|i| {
-            let v = i.viewport();
-            (v.outer_rect, v.inner_rect.map_or(i.viewport_rect().size(), |r| r.size()), v.maximized)
-        });
-        let maximized = maximized.unwrap_or(false);
-        let corner = outer.map(|r| r.min);
-        self.mini = Some(Mini {
-            before: Rect::from_min_size(corner.unwrap_or(Pos2::ZERO), inner),
-            maximized,
-            pressed: None,
-        });
+        self.mini = Some(Mini { before, pressed: None });
         let v = &self.mpv.state().video;
         let shape = if v.w > 0 && v.h > 0 { (v.h as f32 / v.w as f32).clamp(0.4, 1.2) } else { 9.0 / 16.0 };
         let size = vec2(MINI_WIDTH, (MINI_WIDTH * shape).round());
-        if maximized {
+        if before.maximized {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
         }
         for command in [
@@ -1037,9 +1051,7 @@ impl Player {
             ctx.send_viewport_cmd(command);
         }
         // In the corner of the old window, which is on the right screen for sure.
-        if let Some(r) = outer {
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(r.max - size - vec2(24.0, 24.0)));
-        }
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(before.rect.max - size - vec2(24.0, 24.0)));
     }
 
     fn leave_mini(&mut self, ctx: &egui::Context) {
@@ -1047,13 +1059,13 @@ impl Player {
         for command in [
             ViewportCommand::WindowLevel(egui::WindowLevel::Normal),
             ViewportCommand::Decorations(true),
-            ViewportCommand::InnerSize(mini.before.size()),
-            ViewportCommand::OuterPosition(mini.before.min),
+            ViewportCommand::InnerSize(mini.before.rect.size()),
+            ViewportCommand::OuterPosition(mini.before.rect.min),
             ViewportCommand::MinInnerSize(crate::MIN_SIZE.into()),
         ] {
             ctx.send_viewport_cmd(command);
         }
-        if mini.maximized {
+        if mini.before.maximized {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
         }
     }
@@ -1064,6 +1076,9 @@ impl Player {
 
     fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
         self.leave_mini(ctx);
+        if !self.fullscreen {
+            self.windowed = Some(Placement::now(ctx));
+        }
         self.fullscreen = !self.fullscreen;
         self.entered_fullscreen = self.fullscreen;
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
@@ -1318,9 +1333,24 @@ impl Player {
         };
         let is_hdr = matches!(s.video.gamma.as_deref(), Some("pq" | "hlg"));
         let sharp = !is_hdr && s.started && rtx_filter(&s.video, self.rtx_size.0, true, false).is_empty();
-        let idle = if is_hdr { "Not for HDR" } else if sharp { "Sharp already" } else { "" };
+        // The picture only changes if the filter works on this computer.
+        let tried = self.rtx_since.elapsed() > Duration::from_secs(1);
+        let failed = |part: &str, same: bool| tried && same && self.rtx.contains(part);
+        let no_scaling = failed("scale=", s.picture.w == s.video.w);
+        let no_hdr = failed("true-hdr", s.picture.gamma == s.video.gamma);
+        let idle = match () {
+            () if is_hdr => "Not for HDR",
+            () if sharp => "Sharp already",
+            () if no_scaling => "Not available",
+            () => "",
+        };
         let upscaling = row("RTX upscaling", self.settings.rtx_upscaling, idle, MenuAction::RtxUpscaling);
-        let idle = if is_hdr { "HDR already" } else if !self.hdr_screen() { "HDR is off" } else { "" };
+        let idle = match () {
+            () if is_hdr => "HDR already",
+            () if !self.hdr_screen() => "HDR is off",
+            () if no_hdr => "Not available",
+            () => "",
+        };
         [upscaling, row("RTX HDR", self.settings.rtx_hdr, idle, MenuAction::RtxHdr)]
     }
 
@@ -1342,6 +1372,7 @@ impl Player {
         if filter != self.rtx {
             self.mpv.command(&["vf", "set", &filter]);
             self.rtx = filter;
+            self.rtx_since = Instant::now();
         }
     }
 
@@ -2123,6 +2154,7 @@ impl Player {
                 "RTX",
                 match (&s.picture, self.rtx.is_empty()) {
                     (_, true) => "Off".into(),
+                    (p, _) if p.w == v.w && p.gamma == v.gamma => "Not available".into(),
                     (p, _) => {
                         let hdr = if p.gamma != v.gamma { "  HDR" } else { "" };
                         format!("{}×{}{hdr}", p.w, p.h)

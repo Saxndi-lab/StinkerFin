@@ -1,0 +1,36 @@
+# Builds the installer and publishes it as a release, which StinkerFin updates itself from.
+# Start it by hand: Actions > Release > Run workflow.
+name: Release
+
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the version
+        run: echo "TAG=v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_ENV"
+      - name: Stop if this version is out already
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::$TAG is released already. Raise the version in Cargo.toml first."
+            exit 1
+          fi
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64 nsis p7zip-full
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu
+          rustup default stable
+      - run: cargo test --locked
+      - run: packaging/build.sh
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" dist/StinkerFin-Setup-*.exe --target "$GITHUB_SHA" --title "StinkerFin ${TAG#v}" --generate-notes

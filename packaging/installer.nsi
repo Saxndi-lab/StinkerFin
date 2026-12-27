@@ -3,6 +3,7 @@ Unicode true
 Target amd64-unicode
 !include "MUI2.nsh"
 !include "x64.nsh"
+!include "FileFunc.nsh"
 
 !define NAME "StinkerFin"
 !define UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
@@ -32,7 +33,33 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0-or-later"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
+; Above 0 if the app itself started this: how often to look whether it has closed.
+Var Update
+!macro StartApp
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  ${IfNot} ${Errors}
+    Exec '"$INSTDIR\stinkerfin.exe"'
+  ${EndIf}
+!macroend
+
+Function .onInstSuccess
+  !insertmacro StartApp
+FunctionEnd
+
+Function .onInstFailed
+  !insertmacro StartApp
+FunctionEnd
+
 Function .onInit
+  StrCpy $Update 0
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  ${IfNot} ${Errors}
+    StrCpy $Update 60
+  ${EndIf}
   ${IfNot} ${RunningX64}
     MessageBox MB_ICONSTOP "${NAME} needs 64-bit Windows." /SD IDOK
     Abort
@@ -47,6 +74,12 @@ FunctionEnd
   ${If} ${FileExists} "${EXE}"
     FileOpen $0 "${EXE}" a
     ${If} ${Errors}
+      ${If} $Update > 0
+        ; The app started this and is closing.
+        IntOp $Update $Update - 1
+        Sleep 500
+        Goto ${RETRY}
+      ${EndIf}
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Close ${APP}, then choose Retry." /SD IDCANCEL IDRETRY ${RETRY}
       Abort
     ${EndIf}
@@ -115,6 +148,7 @@ Section "Uninstall"
   DeleteRegKey HKCU "${UNINST}"
   ; Settings, the saved sign-in and cached artwork.
   RMDir /r "$LOCALAPPDATA\${NAME}\images"
+  RMDir /r "$LOCALAPPDATA\${NAME}\update"
   Delete "$LOCALAPPDATA\${NAME}\config.json"
   Delete "$LOCALAPPDATA\${NAME}\config.json.tmp"
   RMDir "$LOCALAPPDATA\${NAME}"

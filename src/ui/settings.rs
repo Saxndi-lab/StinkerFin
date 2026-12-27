@@ -70,6 +70,7 @@ pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str) {
                 ui.hyperlink("https://www.omdbapi.com/apikey.aspx");
                 ui.add_space(4.0);
             });
+            section(ui, "Updates", |ui| updates(ui, cx));
             section(ui, "Account", |ui| {
                 setting(ui, user, server, |ui| {
                     if ui.button("Sign out").clicked() {
@@ -84,6 +85,48 @@ pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str) {
     if *cx.settings != before {
         cx.actions.push(Action::SaveSettings);
     }
+}
+
+fn updates(ui: &mut Ui, cx: &mut Cx) {
+    toggle(ui, &mut cx.settings.check_updates, "Look for updates", "Asks GitHub when the app starts, and twice a day.");
+    let detail = "Only needed while the repository is private.";
+    setting(ui, "GitHub token", detail, |ui| {
+        let edit = egui::TextEdit::singleline(&mut cx.settings.update_token).password(true).desired_width(300.0);
+        ui.add(edit.margin(egui::Margin::symmetric(12, 9)));
+    });
+    ui.horizontal(|ui| {
+        let found = &cx.updates.found;
+        if let Some(update) = cx.updates.available() {
+            match cx.updates.progress() {
+                Some(done) => {
+                    ui.colored_label(theme::accent(), format!("Downloading {:.0}%", done * 100.0));
+                }
+                None => {
+                    if ui.button(format!("Update to {}", update.version)).clicked() {
+                        cx.actions.push(Action::InstallUpdate);
+                    }
+                    ui.colored_label(theme::MUTED, "The app closes and opens again.");
+                }
+            }
+            return;
+        }
+        if ui.add_enabled(!found.is_loading(), egui::Button::new("Check now")).clicked() {
+            cx.actions.push(Action::CheckForUpdate);
+        }
+        match (&found.value, &found.error) {
+            _ if found.is_loading() => {
+                ui.spinner();
+            }
+            (_, Some(e)) => {
+                ui.colored_label(theme::WARN, e);
+            }
+            (Some(_), _) => {
+                ui.colored_label(theme::MUTED, "You have the newest version.");
+            }
+            _ => {}
+        }
+    });
+    ui.add_space(4.0);
 }
 
 fn seerr(ui: &mut Ui, cx: &mut Cx) {
