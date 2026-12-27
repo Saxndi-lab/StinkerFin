@@ -32,7 +32,9 @@ Not supported yet: live TV, photos, books, offline downloads, and SyncPlay.
 1. In Seerr, copy the API key from Settings > General.
 2. In Tidefin, enter the server address and that key in Settings > Seerr, and press Connect.
 
-"Requests" then appears in the sidebar, and searches also list titles that aren't in your library. Requests are made as the Seerr user linked to your Jellyfin account, so your limits and approvals apply. If there is no such user, they are made as the owner of the key. The key gives full control of Seerr. It is encrypted for your Windows account. Posters on these pages come from image.tmdb.org.
+"Requests" then appears in the sidebar, and searches also list titles that aren't in your library. When you request something, you can pick one of the quality profiles that Radarr or Sonarr offers through Seerr. "Default" leaves the choice to Seerr. 4K servers set up in Seerr are listed too. Seerr lets only administrators and users with its "Advanced Requests" permission choose a profile, and 4K needs its own permission. Everyone else sees just what they may use.
+
+Requests are made as the Seerr user linked to your Jellyfin account, so your limits and approvals apply. If there is no such user, they are made as the owner of the key. The key gives full control of Seerr. It is encrypted for your Windows account. Posters on these pages come from image.tmdb.org.
 
 ## Discord status
 

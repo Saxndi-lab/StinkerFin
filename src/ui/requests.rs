@@ -8,12 +8,12 @@ use egui_phosphor::regular as icon;
 use super::browse::SearchBox;
 use super::theme::{self, Weight, font, icon_font};
 use super::widgets::{
-    CARD_TEXT, CardShape, PAGE_MARGIN, cover_image, error_notice, gradient, notice, pill, primary_button,
+    CARD_TEXT, CardShape, PAGE_MARGIN, cover_image, error_notice, gradient, icon_text, notice, pill, primary_button,
     row, section_title, text_block,
 };
 use super::{Action, Cx};
 use crate::api::Item;
-use crate::seerr::{Availability, Kind, Seerr, Title};
+use crate::seerr::{Availability, Kind, Quality, Seerr, Title};
 use crate::tasks::Load;
 
 const COLUMN_GAP: f32 = 18.0;
@@ -199,13 +199,23 @@ pub struct TitlePage {
     title: Title,
     full: Load<Title>,
     sending: Load<()>,
+    qualities: Load<Vec<Quality>>,
+    /// Until the user picks one, the first in the list, which is what Seerr would choose.
+    quality: Option<Quality>,
     /// The ticked seasons. All that can be requested, until the user changes it.
     seasons: Option<Vec<i64>>,
 }
 
 impl TitlePage {
     pub fn new(title: Title) -> Self {
-        Self { title, full: Load::default(), sending: Load::default(), seasons: None }
+        Self {
+            title,
+            full: Load::default(),
+            sending: Load::default(),
+            qualities: Load::default(),
+            quality: None,
+            seasons: None,
+        }
     }
 
     fn load(&mut self, ctx: &egui::Context, seerr: &Arc<Seerr>) {
@@ -217,7 +227,10 @@ impl TitlePage {
         let Some(seerr) = cx.seerr.value.clone() else { return };
         if self.full.is_idle() {
             self.load(ui.ctx(), &seerr);
+            let (s, kind) = (seerr.clone(), self.title.media_type);
+            self.qualities.reload(ui.ctx(), move || s.qualities(kind));
         }
+        self.qualities.poll();
         if self.full.poll()
             && let Some(full) = &self.full.value
         {
@@ -271,6 +284,7 @@ impl TitlePage {
         ui.horizontal(|ui| {
             ui.set_min_height(44.0);
             self.request_button(ui, seerr);
+            self.quality_picker(ui);
             if let Some(id) = title.library_id()
                 && ui.add(egui::Button::new("Open in library").corner_radius(10).min_size(vec2(0.0, 44.0))).clicked()
             {
@@ -281,6 +295,9 @@ impl TitlePage {
         });
         for error in [&self.full.error, &self.sending.error].into_iter().flatten() {
             ui.colored_label(theme::DANGER, error);
+        }
+        if let Some(error) = &self.qualities.error {
+            ui.colored_label(theme::MUTED, format!("Couldn't load the qualities to choose from. {error}."));
         }
         if let Some(text) = title.overview.as_ref().filter(|t| !t.is_empty()) {
             ui.add_space(4.0);
@@ -293,9 +310,49 @@ impl TitlePage {
         }
     }
 
+    /// What to request in. An empty one, without a profile, when the choices aren't known.
+    fn quality(&self) -> Quality {
+        let first = || self.qualities.value.as_ref().and_then(|q| q.first()).cloned();
+        self.quality.clone().or_else(first).unwrap_or_default()
+    }
+
+    fn is4k(&self) -> bool {
+        self.quality.as_ref().is_some_and(|q| q.is4k)
+    }
+
+    /// To the right of the button, so that the button stays put when this appears.
+    fn quality_picker(&mut self, ui: &mut Ui) {
+        let choices = self.qualities.value.as_deref().unwrap_or(&[]);
+        let open: Vec<&Quality> = choices.iter().filter(|q| self.title.is_open(q.is4k)).collect();
+        if open.is_empty() || choices.len() < 2 || self.full.value.is_none() {
+            return;
+        }
+        let current = self.quality();
+        // When this quality is there already, but 4K isn't, or the other way around.
+        let shown = if self.title.is_open(current.is4k) { &current.label } else { "Other qualities" };
+        let mut picked = None;
+        let text = icon_text(icon::SLIDERS_HORIZONTAL, shown, 14.0, Weight::Medium);
+        let list = egui::ComboBox::from_id_salt("quality").selected_text(text).width(230.0).height(440.0).truncate();
+        let response = list.show_ui(ui, |ui| {
+            ui.set_min_width(260.0);
+            for q in open {
+                if ui.selectable_label(*q == current, &q.label).clicked() {
+                    picked = Some(q.clone());
+                }
+            }
+        });
+        response.response.on_hover_text("Quality");
+        if let Some(q) = picked {
+            if q.is4k != current.is4k {
+                self.seasons = None;
+            }
+            self.quality = Some(q);
+        }
+    }
+
     /// The seasons that will be requested. Specials only if ticked, as on Seerr itself.
     fn chosen(&self) -> Vec<i64> {
-        let open = self.title.open_seasons();
+        let open = self.title.open_seasons(self.is4k());
         match &self.seasons {
             Some(picked) => open.into_iter().filter(|n| picked.contains(n)).collect(),
             None => open.into_iter().filter(|n| *n != 0).collect(),
@@ -309,14 +366,18 @@ impl TitlePage {
             return;
         }
         let show = self.title.media_type == Kind::Tv;
-        let state = self.title.availability();
+        let quality = self.quality();
         let chosen = if show { self.chosen() } else { vec![] };
-        let possible = if show { !self.title.open_seasons().is_empty() } else { state == Availability::Missing };
-        if !possible || state == Availability::Blocked {
+        if !self.title.is_open(quality.is4k) {
+            let state = match self.title.availability() {
+                Availability::Blocked => Availability::Blocked,
+                _ => self.title.availability_in(quality.is4k),
+            };
             pill(ui, state.label().unwrap_or("Not released yet"));
             return;
         }
         let label = match chosen.len() {
+            _ if !show && quality.is4k => "Request in 4K".to_owned(),
             _ if !show => "Request".to_owned(),
             0 => "Choose a season".to_owned(),
             1 => "Request 1 season".to_owned(),
@@ -326,7 +387,7 @@ impl TitlePage {
         let clicked = ui.add_enabled_ui(ready, |ui| primary_button(ui, icon::PLUS, &label).clicked()).inner;
         if clicked {
             let (s, kind, id) = (seerr.clone(), self.title.media_type, self.title.id);
-            self.sending = Load::start(ui.ctx(), move || s.request(kind, id, &chosen));
+            self.sending = Load::start(ui.ctx(), move || s.request(kind, id, &chosen, &quality));
         }
     }
 
@@ -334,7 +395,7 @@ impl TitlePage {
         let mut chosen = self.chosen();
         let before = chosen.clone();
         for s in self.title.seasons.iter().filter(|s| s.episode_count > 0) {
-            let state = self.title.season_availability(s.season_number);
+            let state = self.title.season_availability(s.season_number, self.is4k());
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width().min(560.0), 44.0), Sense::click());
             let open = state == Availability::Missing;
             let on = chosen.contains(&s.season_number);

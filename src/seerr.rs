@@ -98,6 +98,7 @@ pub struct Season {
     pub season_number: i64,
     pub episode_count: i64,
     status: i64,
+    status4k: i64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -106,6 +107,7 @@ struct MediaInfo {
     tmdb_id: i64,
     media_type: Kind,
     status: i64,
+    status4k: i64,
     jellyfin_media_id: Option<String>,
     seasons: Vec<Season>,
     requests: Vec<Request>,
@@ -118,6 +120,98 @@ struct Request {
     is4k: bool,
     seasons: Vec<Season>,
     media: Option<Box<MediaInfo>>,
+}
+
+/// A quality to request a title in. Seerr keeps 4K apart: a title can be requested, and
+/// be in the library, once in normal quality and once in 4K.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Quality {
+    pub label: String,
+    pub is4k: bool,
+    /// The server and its profile. `None` leaves the choice to Seerr and its rules.
+    profile: Option<(i64, i64)>,
+}
+
+/// A Radarr or Sonarr server that Seerr hands requests to.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Service {
+    id: i64,
+    name: String,
+    is4k: bool,
+    is_default: bool,
+    active_profile_id: i64,
+    active_anime_profile_id: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct Profile {
+    id: i64,
+    name: String,
+}
+
+/// What a Seerr user may do, as the bits that Seerr stores.
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(default)]
+struct Rights {
+    permissions: i64,
+}
+
+impl Rights {
+    const ADMIN: i64 = 2;
+    const MANAGE_REQUESTS: i64 = 16;
+    const REQUEST_4K: i64 = 1024;
+    const REQUEST_4K_MOVIE: i64 = 2048;
+    const REQUEST_4K_TV: i64 = 4096;
+    const REQUEST_ADVANCED: i64 = 8192;
+
+    /// Without this, Seerr ignores the chosen profile and doesn't say so.
+    fn choose_profile(self) -> bool {
+        self.permissions & (Self::ADMIN | Self::MANAGE_REQUESTS | Self::REQUEST_ADVANCED) != 0
+    }
+
+    fn request_4k(self, kind: Kind) -> bool {
+        let for_kind = if kind == Kind::Tv { Self::REQUEST_4K_TV } else { Self::REQUEST_4K_MOVIE };
+        self.permissions & (Self::ADMIN | Self::REQUEST_4K | for_kind) != 0
+    }
+}
+
+/// The choices for a user, with the one that Seerr would make first. `rules` says that
+/// Seerr may pick another profile than the server's usual one.
+fn qualities(services: &[(Service, Vec<Profile>)], rights: Rights, kind: Kind, rules: bool) -> Vec<Quality> {
+    let mut list = vec![];
+    for is4k in [false, true] {
+        let servers: Vec<_> = services.iter().filter(|(s, _)| s.is4k == is4k).collect();
+        if is4k && !rights.request_4k(kind) {
+            continue;
+        }
+        let usual = servers.iter().find(|(s, _)| s.is_default);
+        // Known only if neither a rule nor the profile for anime can apply.
+        let certain = usual.filter(|(s, _)| {
+            !rules && s.active_anime_profile_id.is_none_or(|id| kind != Kind::Tv || id == s.active_profile_id)
+        });
+        let known = certain.and_then(|(s, p)| Some((s.id, p.iter().find(|p| p.id == s.active_profile_id)?)));
+        if usual.is_some() || !is4k {
+            let start = if is4k { "4K default" } else { "Default" };
+            let label = known.map_or(start.into(), |(_, p)| format!("{start} ({})", p.name));
+            list.push(Quality { label, is4k, profile: None });
+        }
+        if !rights.choose_profile() {
+            continue;
+        }
+        for (server, profiles) in &servers {
+            let others = profiles.iter().filter(|p| known.is_none_or(|(id, usual)| (id, usual.id) != (server.id, p.id)));
+            list.extend(others.map(|p| {
+                let mut label = p.name.clone();
+                if is4k || servers.len() > 1 {
+                    label = format!("{label}  ·  {}", server.name);
+                }
+                Quality { label, is4k, profile: Some((server.id, p.id)) }
+            }));
+        }
+    }
+    list
 }
 
 #[derive(Default, Deserialize)]
@@ -143,8 +237,24 @@ impl Title {
         remote_image(WIDE, self.backdrop_path.as_ref())
     }
 
+    /// In normal quality.
     pub fn availability(&self) -> Availability {
-        Availability::from_media(self.media_info.as_ref().map_or(0, |m| m.status))
+        self.availability_in(false)
+    }
+
+    pub fn availability_in(&self, is4k: bool) -> Availability {
+        let status = self.media_info.as_ref().map_or(0, |m| if is4k { m.status4k } else { m.status });
+        Availability::from_media(status)
+    }
+
+    /// Whether any of it can still be requested.
+    pub fn is_open(&self, is4k: bool) -> bool {
+        // A blocked title has that status in normal quality only, but it counts for both.
+        self.availability() != Availability::Blocked
+            && match self.media_type {
+                Kind::Tv => !self.open_seasons(is4k).is_empty(),
+                _ => self.availability_in(is4k) == Availability::Missing,
+            }
     }
 
     /// The item in the library, once it is there.
@@ -152,15 +262,15 @@ impl Title {
         self.media_info.as_ref()?.jellyfin_media_id.as_deref().filter(|id| !id.is_empty())
     }
 
-    pub fn season_availability(&self, number: i64) -> Availability {
+    pub fn season_availability(&self, number: i64, is4k: bool) -> Availability {
         let Some(info) = &self.media_info else { return Availability::Missing };
-        let in_library = info.seasons.iter().find(|s| s.season_number == number).map_or(0, |s| s.status);
+        let in_library = info.seasons.iter().find(|s| s.season_number == number).map_or(0, |s| if is4k { s.status4k } else { s.status });
         let known = Availability::from_media(in_library);
         if known != Availability::Missing {
             return known;
         }
         // 1 is waiting and 2 approved. Declined, failed and finished ones don't count.
-        let open = info.requests.iter().filter(|r| !r.is4k && matches!(r.status, 1 | 2));
+        let open = info.requests.iter().filter(|r| r.is4k == is4k && matches!(r.status, 1 | 2));
         let asked = open.filter(|r| r.seasons.iter().any(|s| s.season_number == number)).map(|r| r.status).max();
         match asked {
             Some(1) => Availability::Pending,
@@ -170,9 +280,9 @@ impl Title {
     }
 
     /// Seasons that can still be requested.
-    pub fn open_seasons(&self) -> Vec<i64> {
+    pub fn open_seasons(&self, is4k: bool) -> Vec<i64> {
         let numbers = self.seasons.iter().filter(|s| s.episode_count > 0).map(|s| s.season_number);
-        numbers.filter(|n| self.season_availability(*n) == Availability::Missing).collect()
+        numbers.filter(|n| self.season_availability(*n, is4k) == Availability::Missing).collect()
     }
 }
 
@@ -266,9 +376,33 @@ impl Seerr {
         Ok(seen.into_iter().take(12).filter_map(|(kind, id)| self.details(kind, id).ok()).collect())
     }
 
+    /// The qualities that this user can choose from, never empty.
+    pub fn qualities(&self, kind: Kind) -> Result<Vec<Quality>> {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Details {
+            profiles: Vec<Profile>,
+        }
+        let path = if kind == Kind::Tv { "/service/sonarr" } else { "/service/radarr" };
+        let rights: Rights = self.get("/auth/me")?;
+        // Others wouldn't get to see the list of rules.
+        let rules = !rights.choose_profile() || self.get::<Vec<Value>>("/overrideRule").map_or(true, |r| !r.is_empty());
+        let services: Vec<Service> = self.get(path)?;
+        let with_profiles = services.into_iter().map(|s| {
+            // One server that is switched off shouldn't hide the choices of the others.
+            let details = self.get::<Details>(&format!("{path}/{}", s.id)).unwrap_or_default();
+            (s, details.profiles)
+        });
+        Ok(qualities(&with_profiles.collect::<Vec<_>>(), rights, kind, rules))
+    }
+
     /// Asks for a movie, or for the given seasons of a show.
-    pub fn request(&self, kind: Kind, id: i64, seasons: &[i64]) -> Result<()> {
-        let mut body = json!({ "mediaType": kind, "mediaId": id });
+    pub fn request(&self, kind: Kind, id: i64, seasons: &[i64], quality: &Quality) -> Result<()> {
+        let mut body = json!({ "mediaType": kind, "mediaId": id, "is4k": quality.is4k });
+        if let Some((server, profile)) = quality.profile {
+            body["serverId"] = json!(server);
+            body["profileId"] = json!(profile);
+        }
         if kind == Kind::Tv {
             body["seasons"] = json!(seasons);
         }
@@ -349,8 +483,46 @@ mod tests {
                 {"status":1,"is4k":true,"seasons":[{"seasonNumber":4,"status":1}]}]}}"#,
         )
         .unwrap();
-        assert_eq!(show.season_availability(1), Availability::Available);
-        assert_eq!(show.season_availability(2), Availability::Processing);
-        assert_eq!(show.open_seasons(), [3, 4]);
+        assert_eq!(show.season_availability(1, false), Availability::Available);
+        assert_eq!(show.season_availability(2, false), Availability::Processing);
+        assert_eq!(show.open_seasons(false), [3, 4]);
+        assert_eq!(show.season_availability(4, true), Availability::Pending);
+        assert_eq!(show.open_seasons(true), [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_movie_can_be_open_in_4k_only() {
+        let movie = |info: &str| -> Title { serde_json::from_str(&format!(r#"{{"id":1,"mediaInfo":{info}}}"#)).unwrap() };
+        let here = movie(r#"{"status":5,"status4k":1}"#);
+        assert_eq!((here.is_open(false), here.is_open(true)), (false, true));
+        let blocked = movie(r#"{"status":6,"status4k":1}"#);
+        assert_eq!((blocked.is_open(false), blocked.is_open(true)), (false, false));
+    }
+
+    #[test]
+    fn qualities_follow_the_servers_and_the_users_rights() {
+        let profile = |id, name: &str| Profile { id, name: name.into() };
+        let server = |id, name: &str, is4k| Service {
+            id,
+            name: name.into(),
+            is4k,
+            is_default: true,
+            active_profile_id: 4,
+            active_anime_profile_id: Some(6),
+        };
+        let services = [
+            (server(0, "Radarr", false), vec![profile(4, "HD-1080p"), profile(6, "HD-720p")]),
+            (server(1, "Radarr 4K", true), vec![profile(4, "Ultra-HD"), profile(5, "Any")]),
+        ];
+        let labels = |permissions, kind, rules| -> Vec<String> {
+            qualities(&services, Rights { permissions }, kind, rules).into_iter().map(|q| q.label).collect()
+        };
+        let all = ["Default (HD-1080p)", "HD-720p", "4K default (Ultra-HD)", "Any  ·  Radarr 4K"];
+        assert_eq!(labels(Rights::ADMIN, Kind::Movie, false), all);
+        // The profile for anime differs, so the default isn't certain and all are listed.
+        assert_eq!(labels(Rights::REQUEST_ADVANCED, Kind::Tv, false), ["Default", "HD-1080p", "HD-720p"]);
+        assert_eq!(labels(Rights::REQUEST_4K_MOVIE, Kind::Movie, true), ["Default", "4K default"]);
+        assert_eq!(labels(32, Kind::Movie, true), ["Default"]);
+        assert_eq!(qualities(&[], Rights::default(), Kind::Movie, true).len(), 1);
     }
 }
