@@ -81,6 +81,8 @@ pub struct Settings {
     /// From 0 for the fastest to 2 for the best frames.
     pub rtx_model: u32,
     pub rtx_hdr: bool,
+    /// Keeps the driver's HDR for games away from the app's pages.
+    pub no_game_hdr: bool,
     /// Shows the original and the new frame rate over the picture.
     pub rtx_rates: bool,
     /// Whether to start in couch mode.
@@ -130,6 +132,7 @@ impl Default for Settings {
             rtx_frames: 1,
             rtx_model: 1,
             rtx_hdr: false,
+            no_game_hdr: true,
             rtx_rates: false,
             couch: false,
             audio_passthrough: false,

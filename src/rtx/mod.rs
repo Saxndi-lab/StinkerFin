@@ -12,9 +12,11 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 mod bridge;
 mod colour;
+mod driver;
 mod files;
 mod nvidia;
 
+pub use driver::{GameHdr, game_hdr, keep_game_hdr_off};
 pub use files::{Fetching, LICENSE, download_size, fetch, fetching, ready};
 pub use nvidia::release;
 

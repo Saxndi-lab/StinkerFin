@@ -5,6 +5,7 @@ use super::widgets::{PAGE_MARGIN, section_title, switch};
 use super::{Action, Cx};
 use crate::couch;
 use crate::discord::{Status, is_app_id};
+use crate::rtx::{self, GameHdr};
 
 pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str) {
     let before = cx.settings.clone();
@@ -27,6 +28,7 @@ pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str) {
                     "HDR output",
                     "Sends HDR to the screen when HDR is on in Windows. Otherwise HDR is converted to SDR.",
                 );
+                game_hdr(ui, cx);
             });
             section(ui, "Audio", |ui| {
                 toggle(
@@ -142,6 +144,24 @@ fn updates(ui: &mut Ui, cx: &mut Cx) {
         }
     });
     ui.add_space(4.0);
+}
+
+pub const GAME_HDR_WAS_ON: &str = "NVIDIA's RTX HDR for games was on for StinkerFin and is now switched off. \
+     Restart StinkerFin to see its real colors.";
+
+/// Only for computers whose NVIDIA driver has it.
+fn game_hdr(ui: &mut Ui, cx: &mut Cx) {
+    let detail = match rtx::game_hdr() {
+        None if cx.settings.no_game_hdr => return,
+        Some(Ok(GameHdr::Missing)) => return,
+        Some(Err(e)) => e,
+        Some(Ok(GameHdr::SwitchedOff)) => GAME_HDR_WAS_ON,
+        Some(Ok(GameHdr::Off)) if cx.settings.no_game_hdr => {
+            "Keeps the driver from changing the colors of the library. It is off. Checked at every start."
+        }
+        _ => "Keeps the driver from changing the colors of the library. Checked at every start.",
+    };
+    toggle(ui, &mut cx.settings.no_game_hdr, "Keep NVIDIA's RTX HDR for games off", detail);
 }
 
 fn seerr(ui: &mut Ui, cx: &mut Cx) {

@@ -15,6 +15,7 @@ use crate::discord::Discord;
 use crate::images::Images;
 use crate::offline::Offline;
 use crate::player::{Outcome, Player, Together};
+use crate::rtx::{self, GameHdr};
 use crate::seerr::Seerr;
 use crate::syncplay::{Do, SyncPlay};
 use crate::tasks::{self, Load};
@@ -84,6 +85,7 @@ pub struct App {
     couch: Couch,
     window: i64,
     toast: Option<(String, f64)>,
+    game_hdr: Load<GameHdr>,
 }
 
 fn native_window(cc: &eframe::CreationContext<'_>) -> i64 {
@@ -213,7 +215,11 @@ impl App {
             couch: Couch::new(ctx),
             window: native_window(cc),
             toast: None,
+            game_hdr: Load::default(),
         };
+        if app.config.settings.no_game_hdr {
+            app.game_hdr.reload(ctx, rtx::keep_game_hdr_off);
+        }
         if app.config.settings.couch {
             app.couch.switch(ctx);
         }
@@ -821,6 +827,15 @@ impl eframe::App for App {
                 }
             }
             Screen::Main(_) => self.main_ui(ui),
+        }
+        if self.game_hdr.poll() {
+            let news = match (&self.game_hdr.value, &self.game_hdr.error) {
+                (Some(GameHdr::SwitchedOff), _) => Some(settings::GAME_HDR_WAS_ON.to_owned()),
+                (_, error) => error.clone(),
+            };
+            if let Some(news) = news {
+                self.show_toast(&ctx, news);
+            }
         }
         self.draw_toast(&ctx);
         self.couch.end(&ctx);
