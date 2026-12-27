@@ -12,8 +12,9 @@ use crate::cast::{self, Cast};
 use crate::config::Config;
 use crate::discord::Discord;
 use crate::images::Images;
-use crate::player::{Outcome, Player};
+use crate::player::{Outcome, Player, Together};
 use crate::seerr::Seerr;
+use crate::syncplay::{Do, SyncPlay};
 use crate::tasks::{self, Load};
 use crate::ui::browse::{Home, Library, Search};
 use crate::ui::cast::{Ask, Bar, Devices};
@@ -22,6 +23,7 @@ use crate::ui::downloads::Downloads;
 use crate::ui::login::Login;
 use crate::ui::person::Person;
 use crate::ui::requests::{Requests, TitlePage};
+use crate::ui::syncplay::Groups;
 use crate::ui::theme::{self, Weight, font, icon_font};
 use crate::ui::widgets::{icon_button, icon_text};
 use crate::ui::{Action, Cx, settings};
@@ -36,6 +38,7 @@ enum Page {
     Title(Box<TitlePage>),
     Downloads(Box<Downloads>),
     Devices(Box<Devices>),
+    Groups(Box<Groups>),
     Settings,
 }
 
@@ -64,6 +67,7 @@ pub struct App {
     player: Option<Player>,
     cast: Option<Cast>,
     cast_bar: Bar,
+    sync: Option<SyncPlay>,
     discord: Discord,
     seerr: Load<Arc<Seerr>>,
     window: i64,
@@ -134,7 +138,7 @@ impl SignedIn {
                 Page::Person(p) => p.refresh(ctx, &self.client),
                 Page::Search(p) => p.refresh(ctx, &self.client),
                 Page::Home | Page::Settings | Page::Requests(_) | Page::Title(_) => {}
-                Page::Downloads(_) | Page::Devices(_) => {}
+                Page::Downloads(_) | Page::Devices(_) | Page::Groups(_) => {}
             }
         }
     }
@@ -157,6 +161,7 @@ impl App {
             player: None,
             cast: None,
             cast_bar: Bar::default(),
+            sync: None,
             discord,
             seerr: Load::default(),
             window: native_window(cc),
@@ -199,6 +204,7 @@ impl App {
         }
         self.config.session = None;
         self.cast = None;
+        self.leave_group();
         self.seerr = Load::default();
         self.config.save();
         self.images.clear();
@@ -206,10 +212,17 @@ impl App {
     }
 
     fn play(&mut self, ctx: &egui::Context, item: Item, start: Option<f64>, choice: TrackChoice) {
-        let Screen::Main(main) = &self.screen else { return };
         if let Some(cast) = &self.cast {
             return cast.send(cast::Command::Play(Box::new(item), start, choice));
         }
+        if let Some(sync) = &mut self.sync {
+            return sync.play(item, start, choice);
+        }
+        self.open_player(ctx, item, start, choice);
+    }
+
+    fn open_player(&mut self, ctx: &egui::Context, item: Item, start: Option<f64>, choice: TrackChoice) {
+        let Screen::Main(main) = &self.screen else { return };
         let client = main.client.clone();
         match Player::open(ctx, self.window, client, self.config.settings.clone(), item, start, choice) {
             Ok(p) => {
@@ -260,6 +273,20 @@ impl App {
             Action::Played(id, on) => {
                 let c = main.client.clone();
                 main.changes.push(Load::start(ctx, move || c.set_played(&id, on)));
+            }
+            Action::Cast(Some(_)) if self.sync.is_some() => {
+                self.show_toast(ctx, "Leave the SyncPlay group first to cast to a device".into());
+            }
+            Action::StartGroup(_) | Action::JoinGroup(_) if self.cast.is_some() => {
+                self.show_toast(ctx, "Disconnect the device first to use SyncPlay".into());
+            }
+            Action::StartGroup(name) => self.sync = Some(SyncPlay::create(ctx, main.client.clone(), &name)),
+            Action::JoinGroup(id) => self.sync = Some(SyncPlay::join(ctx, main.client.clone(), &id)),
+            Action::LeaveGroup => self.leave_group(),
+            Action::RejoinPlayback => {
+                if let Some(sync) = &mut self.sync {
+                    sync.come_back();
+                }
             }
             Action::Cast(device) => {
                 self.cast = device.map(|d| Cast::connect(ctx, main.client.clone(), d));
@@ -365,6 +392,7 @@ impl App {
                 Page::Title(p) => p.ui(ui, &mut cx),
                 Page::Downloads(p) => p.ui(ui, &mut cx),
                 Page::Devices(p) => p.ui(ui, &mut cx, self.cast.as_ref()),
+                Page::Groups(p) => p.ui(ui, &mut cx, &main.user, self.sync.as_ref()),
                 Page::Settings => settings::ui(ui, &mut cx, &main.user, &main.server),
             });
             if has_back {
@@ -398,6 +426,48 @@ impl App {
         cast.send(cast::Command::Stop);
         if let Some(item) = s.item.as_deref() {
             self.play(ctx, item.clone(), Some(s.position()), TrackChoice::default());
+        }
+    }
+
+    fn leave_group(&mut self) {
+        if let Some(sync) = self.sync.take() {
+            sync.leave();
+        }
+        if let Some(player) = &mut self.player {
+            player.set_group(None);
+        }
+    }
+
+    /// Lets the player do what the group does, and the other way round.
+    fn follow_group(&mut self, ctx: &egui::Context) {
+        let Some(sync) = &mut self.sync else { return };
+        let wishes = self.player.as_mut().map(Player::take_wishes).unwrap_or_default();
+        let todo = sync.tick(ctx, self.player.as_ref().map(Player::playback), wishes);
+        let group = Some(Together { has_next: sync.has_next(), note: sync.note() });
+        let choice = sync.choice.clone();
+        for action in todo {
+            match (action, &mut self.player) {
+                (Do::Open(id, start), Some(p)) => p.open_other(ctx, id, start, choice.clone()),
+                (Do::Open(id, start), None) => {
+                    let item = Item { id, ..Default::default() };
+                    self.open_player(ctx, item, Some(start), choice.clone());
+                }
+                (Do::Play, Some(p)) => p.set_paused(false),
+                (Do::Pause, Some(p)) => p.set_paused(true),
+                (Do::Jump(to), Some(p)) => p.jump(to),
+                (Do::Speed(speed), Some(p)) => p.set_speed(speed),
+                (Do::Close, _) => self.stop_player(ctx, false),
+                (Do::Say(text), Some(p)) => p.say(text),
+                (Do::Say(text), None) => self.show_toast(ctx, text),
+                (Do::Left, _) => {
+                    self.leave_group();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if let Some(player) = &mut self.player {
+            player.set_group(group);
         }
     }
 
@@ -490,7 +560,7 @@ fn sidebar(ui: &mut Ui, main: &mut SignedIn, has_seerr: bool) {
             }
             ui.add_space(14.0);
             let settings_on = matches!(current, Page::Settings);
-            let room = (ui.available_height() - 98.0).max(60.0);
+            let room = (ui.available_height() - 144.0).max(60.0);
             egui::ScrollArea::vertical().max_height(room).auto_shrink([false, false]).show(ui, |ui| {
                 for view in main.views() {
                     let on = library == Some(Some(&view.id));
@@ -499,6 +569,10 @@ fn sidebar(ui: &mut Ui, main: &mut SignedIn, has_seerr: bool) {
                     }
                 }
             });
+            let on = matches!(current, Page::Groups(_));
+            if nav(ui, icon::USERS_THREE, "SyncPlay", on, compact) {
+                go = Some(Page::Groups(Box::default()));
+            }
             let on = matches!(current, Page::Devices(_));
             if nav(ui, icon::SCREENCAST, "Cast to device", on, compact) {
                 go = Some(Page::Devices(Box::default()));
@@ -541,7 +615,12 @@ impl eframe::App for App {
         };
         match outcome {
             Outcome::Continue => {}
-            Outcome::Close => self.stop_player(ctx, false),
+            Outcome::Close => {
+                self.stop_player(ctx, false);
+                if let Some(sync) = &mut self.sync {
+                    sync.step_away();
+                }
+            }
             Outcome::Cast(device) => {
                 let going_on = self.player.as_ref().and_then(Player::hand_over);
                 self.stop_player(ctx, false);
@@ -552,10 +631,14 @@ impl eframe::App for App {
             }
             Outcome::Failed(e) => {
                 self.stop_player(ctx, false);
+                if let Some(sync) = &mut self.sync {
+                    sync.step_away();
+                }
                 self.show_toast(ctx, e);
             }
         }
         self.watch_cast(ctx);
+        self.follow_group(ctx);
         match &self.player {
             Some(p) if p.is_switching() => {}
             Some(p) => self.discord.show(p.presence()),
@@ -592,6 +675,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.leave_group();
         let ctx = egui::Context::default();
         self.stop_player(&ctx, true);
     }

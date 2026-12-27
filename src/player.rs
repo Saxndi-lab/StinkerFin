@@ -20,6 +20,7 @@ use crate::cast::{self, Device};
 use crate::config::Settings;
 use crate::discord::Presence;
 use crate::mpv::{Ended, Mpv, State, Track, exe_dir};
+use crate::syncplay::{Playback, Wish};
 use crate::tasks::Load;
 use crate::ui::theme;
 
@@ -82,6 +83,13 @@ pub enum Outcome {
     Failed(String),
 }
 
+/// What the player shows of a SyncPlay group.
+#[derive(Clone, Copy)]
+pub struct Together {
+    pub has_next: bool,
+    pub note: Option<&'static str>,
+}
+
 pub struct Player {
     mpv: Mpv,
     client: Arc<Client>,
@@ -99,6 +107,10 @@ pub struct Player {
     wants_close: bool,
     devices: Load<Vec<Device>>,
     cast_to: Option<Device>,
+    /// In a group, playing, pausing and jumping are up to the group.
+    group: Option<Together>,
+    wishes: Vec<Wish>,
+    message: Option<(String, Instant)>,
 
     // Controls
     menu: Option<Menu>,
@@ -319,6 +331,9 @@ impl Player {
             wants_close: false,
             devices: Load::default(),
             cast_to: None,
+            group: None,
+            wishes: vec![],
+            message: None,
             menu: None,
             menu_scroll: 0,
             show_stats: false,
@@ -366,7 +381,7 @@ impl Player {
         });
 
         let (aid, sid) = if p.transcoding { ("auto".into(), "no".into()) } else { default_tracks(&p.source) };
-        self.mpv.set("pause", "no");
+        self.set_paused(self.group.is_some());
         let loaded_before = self.mpv.state().loaded;
         self.mpv.load(&p.url, &[("start", &format!("{:.3}", p.start)), ("aid", &aid), ("sid", &sid)]);
 
@@ -443,7 +458,15 @@ impl Player {
         }
     }
 
+    fn has_next(&self) -> bool {
+        self.group.map_or(self.queue.len() > 1, |g| g.has_next)
+    }
+
     fn play_next(&mut self, ctx: &egui::Context) -> bool {
+        if self.group.is_some() {
+            self.wishes.push(Wish::Next);
+            return true;
+        }
         if self.queue.len() < 2 {
             return false;
         }
@@ -463,6 +486,61 @@ impl Player {
         };
         self.request(ctx, req);
         true
+    }
+
+    /// Plays something else instead, as the group does.
+    pub fn open_other(&mut self, ctx: &egui::Context, id: String, start: f64, choice: TrackChoice) {
+        self.finish_current();
+        self.tried_transcoding = false;
+        self.choice = choice.clone();
+        let item = Item { id, ..Default::default() };
+        let req = OpenRequest {
+            queue: Some(vec![item.clone()]),
+            item,
+            start: Some(start),
+            max_bitrate: self.settings.max_bitrate,
+            force_transcode: false,
+            source: None,
+            audio: None,
+            subtitle: None,
+            choice,
+        };
+        self.request(ctx, req);
+    }
+
+    pub fn set_group(&mut self, group: Option<Together>) {
+        if self.group.is_some() && group.is_none() {
+            self.set_speed(1.0);
+        }
+        self.group = group;
+    }
+
+    pub fn take_wishes(&mut self) -> Vec<Wish> {
+        std::mem::take(&mut self.wishes)
+    }
+
+    pub fn playback(&self) -> Playback {
+        let s = self.mpv.state();
+        Playback {
+            ready: s.started && s.ended.is_none() && self.current.is_some() && !self.preparing.is_loading(),
+            settled: !s.seeking && self.pending_seek.is_none_or(|(_, at)| at.elapsed() > Duration::from_millis(150)),
+            position: s.time,
+            paused: s.paused,
+            buffering: s.buffering,
+        }
+    }
+
+    pub fn set_paused(&self, on: bool) {
+        self.mpv.set("pause", if on { "yes" } else { "no" });
+    }
+
+    pub fn set_speed(&self, speed: f64) {
+        self.mpv.set("speed", &speed.to_string());
+    }
+
+    /// Shows a line over the video for a few seconds.
+    pub fn say(&mut self, text: String) {
+        self.message = Some((text, Instant::now()));
     }
 
     /// Opens the current item again, for example with another audio track while
@@ -540,6 +618,10 @@ impl Player {
             ended => ended,
         };
         match ended {
+            Some(Ended::Finished) if self.current.is_some() && self.group.is_some() => {
+                self.finish_current();
+                self.wishes.push(Wish::Ended);
+            }
             Some(Ended::Finished) if self.current.is_some() => {
                 if !(self.settings.autoplay_next && self.play_next(ctx)) {
                     return Outcome::Close;
@@ -702,6 +784,14 @@ pub fn format_bitrate(bits: i64) -> String {
 
 impl Player {
     fn seek_to(&mut self, t: f64) {
+        if self.group.is_some() {
+            self.wishes.push(Wish::Seek(t.max(0.0)));
+        } else {
+            self.jump(t);
+        }
+    }
+
+    pub fn jump(&mut self, t: f64) {
         let duration = self.mpv.state().duration;
         let t = t.clamp(0.0, (duration - 0.5).max(0.0));
         self.pending_seek = Some((t, Instant::now()));
@@ -722,8 +812,12 @@ impl Player {
         }
     }
 
-    fn toggle_pause(&self) {
-        self.mpv.command(&["cycle", "pause"]);
+    fn toggle_pause(&mut self) {
+        if self.group.is_some() {
+            self.wishes.push(if self.mpv.state().paused { Wish::Play } else { Wish::Pause });
+        } else {
+            self.mpv.command(&["cycle", "pause"]);
+        }
     }
 
     fn set_volume(&mut self, v: f64) {
@@ -919,6 +1013,14 @@ impl Player {
         if self.show_stats {
             self.draw_stats(&mut canvas, &s, k);
         }
+        self.message.take_if(|(_, since)| since.elapsed() > Duration::from_secs(4));
+        let note = self.group.and_then(|g| g.note);
+        if let Some(text) = self.message.as_ref().map(|m| m.0.as_str()).or(note) {
+            let width = text.chars().count() as f32 * 8.4 * k + 44.0 * k;
+            let area = rect((size.x - width) / 2.0, 84.0 * k, width, 40.0 * k);
+            canvas.rect(area, 20.0 * k, PANEL, 0.9);
+            canvas.text(area.center(), Align::Center, 15.0 * k, true, WHITE, 1.0, text);
+        }
         self.present(canvas.finish(), size);
     }
 
@@ -1000,7 +1102,7 @@ impl Player {
             self.skip(10.0);
         }
         x += 44.0 * k;
-        if self.queue.len() > 1 {
+        if self.has_next() {
             if button(c, pos2(x, y), d, icon::SKIP_FORWARD, true, false) {
                 self.play_next(ctx);
             }
@@ -1055,6 +1157,10 @@ impl Player {
             (4, icon::WAVEFORM, self.menu == Some(Menu::Audio)),
             (6, icon::SCREENCAST, self.menu == Some(Menu::Devices)),
         ] {
+            // The group sets the speed, and can't follow to another device.
+            if self.group.is_some() && matches!(n, 2 | 6) {
+                continue;
+            }
             if button(c, pos2(right, y), d, glyph, false, active) {
                 hit = Some(n);
             }
@@ -1453,7 +1559,7 @@ impl Player {
         }
         let r = rect(size.x - 28.0 * k - 168.0 * k, size.y - 176.0 * k, 168.0 * k, 44.0 * k);
         let t = self.position(s.time);
-        let has_next = self.queue.len() > 1;
+        let has_next = self.has_next();
         match self.active_segment(t) {
             Some(("Skip credits", end)) if has_next && s.duration - end < 30.0 => Some((r, "Next episode", None)),
             Some((label, end)) => Some((r, label, Some(end))),

@@ -7,6 +7,7 @@ pub mod look;
 pub mod person;
 pub mod requests;
 pub mod settings;
+pub mod syncplay;
 pub mod theme;
 pub mod widgets;
 
@@ -33,6 +34,12 @@ pub enum Action {
     OpenTitle(Box<Title>),
     /// Connect to a device to play on, or leave the current one.
     Cast(Option<Device>),
+    /// Watch together: start a group with this name, or join one by its id.
+    StartGroup(String),
+    JoinGroup(String),
+    LeaveGroup,
+    /// Open again what the group is watching.
+    RejoinPlayback,
     /// Something was requested, so lists of requests are out of date.
     Requested,
     ConnectSeerr,

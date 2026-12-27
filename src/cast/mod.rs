@@ -58,6 +58,7 @@ pub fn find(client: &Client) -> Result<Vec<Device>> {
 
 // ------------------------------------------------------------- a connection
 
+#[allow(clippy::large_enum_variant)] // One per click.
 pub enum Command {
     /// The rest of the show follows an episode.
     Play(Box<Item>, Option<f64>, TrackChoice),

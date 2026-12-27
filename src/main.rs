@@ -11,6 +11,7 @@ mod images;
 mod mpv;
 mod player;
 mod seerr;
+mod syncplay;
 mod tasks;
 mod ui;
 mod web;

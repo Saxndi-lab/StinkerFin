@@ -5,9 +5,9 @@ A fast, native [Jellyfin](https://jellyfin.org) client for Windows 11, written i
 - **Plays the original file.** Video goes through libmpv with FFmpeg, so HEVC, AV1, VP9, H.264, MPEG-2, VC-1, Dolby and DTS audio, and ASS, PGS and SRT subtitles play without the server converting them. If a file won't open, the app asks the server to convert it.
 - **Hardware decoding, HDR and Dolby Vision** through mpv's Direct3D 11 output.
 - **Light on resources.** The interface is drawn by the graphics card, only redraws when something changes, and lays out only what is on screen.
-- Continue watching, next up, resume, favorites, search, filters, seasons and episodes, collections, music albums, seek previews, chapters, audio and subtitle choice before playing, skip intro and credits, automatic next episode, Discord status, requests through Seerr, a home page you can arrange and color, actor pages, IMDb and Rotten Tomatoes scores, Quick Connect, and server discovery.
+- Continue watching, next up, resume, favorites, search, filters, seasons and episodes, collections, music albums, seek previews, chapters, audio and subtitle choice before playing, skip intro and credits, automatic next episode, Discord status, requests through Seerr with a page that shows how far downloads are, casting to other devices, SyncPlay, a home page you can arrange and color, actor pages, IMDb and Rotten Tomatoes scores, Quick Connect, and server discovery.
 
-Not supported yet: live TV, photos, books, offline downloads, and SyncPlay.
+Not supported yet: live TV, photos, books, and downloads for offline use.
 
 ## Keyboard
 
@@ -35,6 +35,19 @@ Not supported yet: live TV, photos, books, offline downloads, and SyncPlay.
 "Requests" then appears in the sidebar, and searches also list titles that aren't in your library. When you request something, you can pick one of the quality profiles that Radarr or Sonarr offers through Seerr. "Default" leaves the choice to Seerr. 4K servers set up in Seerr are listed too. Seerr lets only administrators and users with its "Advanced Requests" permission choose a profile, and 4K needs its own permission. Everyone else sees just what they may use.
 
 Requests are made as the Seerr user linked to your Jellyfin account, so your limits and approvals apply. If there is no such user, they are made as the owner of the key. The key gives full control of Seerr. It is encrypted for your Windows account. Posters on these pages come from image.tmdb.org.
+
+"Downloads" in the sidebar shows how far requested titles are, with the size and the time left. The numbers come from the download queues of Radarr and Sonarr, which Seerr reads once a minute if "Enable Scan" is on for that server in Seerr's settings. You see your own requests, or everyone's if Seerr lets you view them.
+
+## Cast to device
+
+"Cast to device" in the sidebar lists Chromecasts in your network and other Jellyfin apps where you are signed in, such as Jellyfin on a TV. Pick one, and what you play starts there, with controls at the bottom of the window. The cast button in the player moves what you are watching to a device, and "Continue on this computer" brings it back.
+
+- The device gets the video straight from your server, so it must be able to reach the server's address. A Chromecast can't use names that only your home network knows, so the app gives it the server's IP address instead where the connection isn't encrypted.
+- A Chromecast gets your access token, as with Jellyfin's own web app, because its Jellyfin app needs that to play. Chromecasts have no certificate that could be checked, so only use this in a network you trust.
+
+## SyncPlay
+
+"SyncPlay" in the sidebar starts a group or joins one. Whatever someone in the group plays, pauses or skips to happens for everyone, also for members who use other Jellyfin apps. If a connection is slow, the others wait. Closing the player keeps you in the group without holding up the others, and "Watch with the group" takes you back in. The server's administrator decides who may use SyncPlay.
 
 ## Discord status
 
@@ -76,6 +89,8 @@ packaging/build.sh      # writes dist/Tidefin-Setup-<version>.exe
 | `src/ass.rs` | Draws the controls as vector shapes inside mpv |
 | `src/discord.rs` | Discord status over the local pipe |
 | `src/seerr.rs` | Seerr HTTP client for requests |
+| `src/cast/` | Playing on other Jellyfin apps and Chromecasts |
+| `src/syncplay/` | Watching together: the group's websocket, clock and timing |
 | `src/web.rs` | Scores and biographies from public websites |
 | `src/images.rs` | Artwork loading, disk cache, texture budget |
 | `src/app.rs`, `src/ui/` | Navigation and pages |
