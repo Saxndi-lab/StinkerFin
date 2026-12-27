@@ -14,7 +14,7 @@ use crate::api::make_agent;
 use crate::config::data_dir;
 use crate::tasks::Load;
 
-const RELEASES: &str = "https://api.github.com/repos/Saxndi-lab/windowsjellyfinclient/releases?per_page=10";
+const RELEASES: &str = "https://api.github.com/repos/Saxndi-lab/StinkerFin/releases?per_page=10";
 const CHECK_EVERY: Duration = Duration::from_secs(12 * 3600);
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -72,6 +72,11 @@ fn newest(releases: Vec<Release>, current: Version) -> Option<Update> {
 fn request(url: &str, token: &str, accept: &str, timeout: Duration) -> Result<ureq::Body, String> {
     let mut request = make_agent(timeout)
         .get(url)
+        // GitHub redirects within itself if the repository is renamed, which needs the token
+        // again. The files are elsewhere, where it must not go.
+        .config()
+        .redirect_auth_headers(ureq::config::RedirectAuthHeaders::SameHost)
+        .build()
         .header("User-Agent", crate::APP_NAME)
         .header("Accept", accept)
         .header("X-GitHub-Api-Version", "2022-11-28");
