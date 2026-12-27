@@ -1,0 +1,1373 @@
+//! Blocking Jellyfin HTTP client and the subset of its data model the app uses.
+//!
+//! Every call blocks, so it must run on a worker thread (see `tasks`), never on
+//! the UI thread.
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::net::{IpAddr, UdpSocket};
+use std::time::{Duration, Instant};
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::APP_NAME;
+
+pub const TICKS_PER_SECOND: f64 = 10_000_000.0;
+/// Pictures from The Movie Database, for titles that aren't on the server.
+pub const POSTER: &str = "tmdb-poster";
+pub const WIDE: &str = "tmdb-wide";
+const ITEM_FIELDS: &str = "PrimaryImageAspectRatio,Overview,Genres,ChildCount";
+
+pub type Result<T> = std::result::Result<T, String>;
+
+pub fn ticks_to_secs(ticks: i64) -> f64 {
+    ticks as f64 / TICKS_PER_SECOND
+}
+
+pub fn secs_to_ticks(secs: f64) -> i64 {
+    (secs.max(0.0) * TICKS_PER_SECOND) as i64
+}
+
+// ---------------------------------------------------------------- data model
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ServerInfo {
+    pub server_name: String,
+    pub version: String,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct DiscoveredServer {
+    pub address: String,
+    pub name: String,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct User {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct AuthResult {
+    pub user: User,
+    pub access_token: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct QuickConnect {
+    pub secret: String,
+    pub code: String,
+    pub authenticated: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct UserData {
+    pub playback_position_ticks: i64,
+    pub played_percentage: Option<f64>,
+    pub unplayed_item_count: Option<i64>,
+    pub is_favorite: bool,
+    pub played: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    pub role: Option<String>,
+    #[serde(rename = "Type")]
+    pub kind: String,
+    pub primary_image_tag: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct Chapter {
+    pub start_position_ticks: i64,
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct Trickplay {
+    pub width: u32,
+    pub height: u32,
+    pub tile_width: u32,
+    pub tile_height: u32,
+    pub thumbnail_count: u32,
+    /// Milliseconds between thumbnails.
+    pub interval: u32,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct MediaStream {
+    #[serde(rename = "Type")]
+    pub kind: String,
+    pub index: i64,
+    pub codec: Option<String>,
+    pub profile: Option<String>,
+    pub display_title: Option<String>,
+    pub title: Option<String>,
+    pub language: Option<String>,
+    /// The language's name in the server's own language.
+    pub localized_language: Option<String>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub video_range_type: Option<String>,
+    pub channel_layout: Option<String>,
+    pub is_external: bool,
+    pub path: Option<String>,
+    pub delivery_method: Option<String>,
+    pub delivery_url: Option<String>,
+}
+
+/// Subtitles that the server found on the internet.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct RemoteSubtitle {
+    pub id: String,
+    pub name: Option<String>,
+    pub download_count: Option<i64>,
+    /// Made for exactly this file, so the timing fits.
+    pub is_hash_match: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct MediaSource {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub container: Option<String>,
+    pub bitrate: Option<i64>,
+    pub size: Option<i64>,
+    pub supports_direct_play: bool,
+    pub supports_direct_stream: bool,
+    pub transcoding_url: Option<String>,
+    pub media_streams: Vec<MediaStream>,
+    pub default_audio_stream_index: Option<i64>,
+    pub default_subtitle_stream_index: Option<i64>,
+    pub live_stream_id: Option<String>,
+}
+
+/// Tracks picked before playback starts. They are kept as descriptions rather than
+/// numbers, so a choice also carries over to the next episodes.
+#[derive(Clone, Debug, Default)]
+pub struct TrackChoice {
+    /// `None` leaves the choice to the server's language settings.
+    pub audio: Option<MediaStream>,
+    pub subtitle: Option<SubtitleChoice>,
+}
+
+#[derive(Clone, Debug)]
+pub enum SubtitleChoice {
+    Off,
+    Track(Box<MediaStream>),
+}
+
+impl TrackChoice {
+    pub fn is_empty(&self) -> bool {
+        self.audio.is_none() && self.subtitle.is_none()
+    }
+
+    pub fn audio_index(&self, streams: &[MediaStream]) -> Option<i64> {
+        best_match(streams, self.audio.as_ref()?)
+    }
+
+    /// -1 is Jellyfin's number for "no subtitles".
+    pub fn subtitle_index(&self, streams: &[MediaStream]) -> Option<i64> {
+        match self.subtitle.as_ref()? {
+            SubtitleChoice::Off => Some(-1),
+            SubtitleChoice::Track(t) => best_match(streams, t),
+        }
+    }
+}
+
+/// The track most like `wanted`: always the same kind and language, then the
+/// same name, then the same position and codec.
+fn best_match(streams: &[MediaStream], wanted: &MediaStream) -> Option<i64> {
+    let score = |m: &MediaStream| {
+        8 * (m.display_title == wanted.display_title) as u8
+            + 4 * (m.title == wanted.title) as u8
+            + 2 * (m.index == wanted.index) as u8
+            + (m.codec == wanted.codec) as u8
+    };
+    streams
+        .iter()
+        .filter(|m| m.kind == wanted.kind && m.language == wanted.language)
+        // `rev`, because max_by_key returns the last of equals.
+        .rev()
+        .max_by_key(|m| score(m))
+        .map(|m| m.index)
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct Item {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "Type")]
+    pub kind: String,
+    pub collection_type: Option<String>,
+    pub overview: Option<String>,
+    pub taglines: Vec<String>,
+    pub genres: Vec<String>,
+    pub production_year: Option<i64>,
+    pub official_rating: Option<String>,
+    pub community_rating: Option<f64>,
+    /// The Rotten Tomatoes score, for servers that look it up.
+    pub critic_rating: Option<f64>,
+    pub provider_ids: HashMap<String, Option<String>>,
+    /// For a person, their birth, death and birthplace.
+    pub premiere_date: Option<String>,
+    pub end_date: Option<String>,
+    pub production_locations: Vec<String>,
+    pub run_time_ticks: Option<i64>,
+    pub index_number: Option<i64>,
+    pub parent_index_number: Option<i64>,
+    pub series_id: Option<String>,
+    pub series_name: Option<String>,
+    pub season_id: Option<String>,
+    pub album_id: Option<String>,
+    pub album_artist: Option<String>,
+    pub album_primary_image_tag: Option<String>,
+    pub series_primary_image_tag: Option<String>,
+    pub primary_image_aspect_ratio: Option<f64>,
+    pub image_tags: HashMap<String, String>,
+    pub backdrop_image_tags: Vec<String>,
+    pub parent_backdrop_item_id: Option<String>,
+    pub parent_backdrop_image_tags: Vec<String>,
+    pub user_data: UserData,
+    pub people: Vec<Person>,
+    pub media_sources: Vec<MediaSource>,
+    pub chapters: Vec<Chapter>,
+    pub trickplay: HashMap<String, HashMap<String, Trickplay>>,
+}
+
+/// An image the server can render at any size.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ImageRef {
+    pub item: String,
+    pub kind: &'static str,
+    pub tag: String,
+}
+
+impl Item {
+    pub fn is_playable(&self) -> bool {
+        matches!(
+            self.kind.as_str(),
+            "Movie" | "Episode" | "Video" | "MusicVideo" | "Audio" | "Trailer"
+        )
+    }
+
+    /// Its number at The Movie Database.
+    fn tmdb_id(&self) -> Option<i64> {
+        self.provider_ids.iter().find(|(k, _)| k.eq_ignore_ascii_case("tmdb"))?.1.as_deref()?.parse().ok()
+    }
+
+    pub fn is_square(&self) -> bool {
+        matches!(self.kind.as_str(), "MusicAlbum" | "Audio" | "MusicArtist" | "Playlist")
+    }
+
+    pub fn resume_secs(&self) -> f64 {
+        ticks_to_secs(self.user_data.playback_position_ticks)
+    }
+
+    pub fn runtime_secs(&self) -> f64 {
+        ticks_to_secs(self.run_time_ticks.unwrap_or(0))
+    }
+
+    pub fn progress(&self) -> Option<f32> {
+        let runtime = self.runtime_secs();
+        let pos = self.resume_secs();
+        (pos > 0.0 && runtime > 0.0).then(|| (pos / runtime).clamp(0.0, 1.0) as f32)
+    }
+
+    fn own_image(&self, kind: &'static str) -> Option<ImageRef> {
+        self.image_tags.get(kind).map(|tag| ImageRef { item: self.id.clone(), kind, tag: tag.clone() })
+    }
+
+    pub fn poster(&self) -> Option<ImageRef> {
+        if self.kind == "Episode"
+            && let (Some(id), Some(tag)) = (&self.series_id, &self.series_primary_image_tag)
+        {
+            return Some(ImageRef { item: id.clone(), kind: "Primary", tag: tag.clone() });
+        }
+        self.own_image("Primary").or_else(|| {
+            let (id, tag) = (self.album_id.as_ref()?, self.album_primary_image_tag.as_ref()?);
+            Some(ImageRef { item: id.clone(), kind: "Primary", tag: tag.clone() })
+        })
+    }
+
+    /// A 16:9 picture: the episode still, a thumb, or the backdrop.
+    pub fn landscape(&self) -> Option<ImageRef> {
+        if self.kind == "Episode"
+            && let Some(still) = self.own_image("Primary")
+        {
+            return Some(still);
+        }
+        self.own_image("Thumb").or_else(|| self.backdrop()).or_else(|| self.own_image("Primary"))
+    }
+
+    pub fn backdrop(&self) -> Option<ImageRef> {
+        if let Some(tag) = self.backdrop_image_tags.first() {
+            return Some(ImageRef { item: self.id.clone(), kind: "Backdrop", tag: tag.clone() });
+        }
+        let id = self.parent_backdrop_item_id.as_ref()?;
+        let tag = self.parent_backdrop_image_tags.first()?;
+        Some(ImageRef { item: id.clone(), kind: "Backdrop", tag: tag.clone() })
+    }
+
+    pub fn episode_code(&self) -> Option<String> {
+        match (self.parent_index_number, self.index_number) {
+            (Some(s), Some(e)) => Some(format!("S{s} E{e}")),
+            (None, Some(e)) => Some(format!("E{e}")),
+            _ => None,
+        }
+    }
+
+    pub fn card_title(&self) -> &str {
+        match (&self.series_name, self.kind.as_str()) {
+            (Some(series), "Episode") => series,
+            _ => &self.name,
+        }
+    }
+
+    pub fn card_subtitle(&self) -> String {
+        match self.kind.as_str() {
+            "Episode" => match self.episode_code() {
+                Some(code) => format!("{code} · {}", self.name),
+                None => self.name.clone(),
+            },
+            "MusicAlbum" | "Audio" => self.album_artist.clone().unwrap_or_default(),
+            _ => self.production_year.map(|y| y.to_string()).unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ItemList {
+    pub items: Vec<Item>,
+    pub total_record_count: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct PlaybackInfo {
+    pub media_sources: Vec<MediaSource>,
+    pub play_session_id: Option<String>,
+    pub error_code: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct Segment {
+    #[serde(rename = "Type")]
+    pub kind: String,
+    pub start_ticks: i64,
+    pub end_ticks: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct SegmentList {
+    #[serde(rename = "Items")]
+    items: Vec<Segment>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SortBy {
+    Name,
+    DateAdded,
+    ReleaseDate,
+    Rating,
+    Random,
+}
+
+impl SortBy {
+    pub const ALL: [SortBy; 5] =
+        [SortBy::Name, SortBy::DateAdded, SortBy::ReleaseDate, SortBy::Rating, SortBy::Random];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SortBy::Name => "Name",
+            SortBy::DateAdded => "Recently added",
+            SortBy::ReleaseDate => "Release date",
+            SortBy::Rating => "Rating",
+            SortBy::Random => "Random",
+        }
+    }
+
+    fn query(self) -> (&'static str, &'static str) {
+        match self {
+            SortBy::Name => ("SortName", "Ascending"),
+            SortBy::DateAdded => ("DateCreated,SortName", "Descending"),
+            SortBy::ReleaseDate => ("PremiereDate,ProductionYear,SortName", "Descending"),
+            SortBy::Rating => ("CommunityRating,SortName", "Descending"),
+            SortBy::Random => ("Random", "Ascending"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LibraryQuery {
+    pub parent: Option<String>,
+    pub collection_type: Option<String>,
+    pub sort: SortBy,
+    pub unplayed: bool,
+    pub favorites: bool,
+    pub genre: Option<String>,
+}
+
+fn library_item_types(collection_type: Option<&str>) -> &'static str {
+    match collection_type {
+        Some("movies") => "Movie",
+        Some("tvshows") => "Series",
+        Some("music") => "MusicAlbum",
+        Some("musicvideos") => "MusicVideo",
+        Some("boxsets") => "BoxSet",
+        Some("playlists") => "Playlist",
+        Some("homevideos") => "Video",
+        _ => "Movie,Series,Video,MusicVideo,MusicAlbum",
+    }
+}
+
+// -------------------------------------------------------------------- client
+
+#[derive(Clone)]
+pub struct Client {
+    agent: ureq::Agent,
+    pub base: String,
+    pub user_id: String,
+    pub token: String,
+    device_id: String,
+}
+
+pub fn make_agent(timeout: Duration) -> ureq::Agent {
+    use ureq::tls::{RootCerts, TlsConfig};
+    ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .timeout_connect(Some(Duration::from_secs(8)))
+        .max_idle_connections_per_host(8)
+        // Certificates are checked against the Windows store, so a private CA the
+        // user installed for a home server is accepted.
+        .tls_config(TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build())
+        .build()
+        .into()
+}
+
+pub fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn describe(err: ureq::Error) -> String {
+    match err {
+        ureq::Error::StatusCode(401) => "The server rejected the sign-in".into(),
+        ureq::Error::StatusCode(403) => "You don't have permission for that".into(),
+        ureq::Error::StatusCode(404) => "Not found on the server".into(),
+        ureq::Error::StatusCode(code) => format!("The server answered with error {code}"),
+        ureq::Error::Timeout(_) => "The server took too long to answer".into(),
+        ureq::Error::HostNotFound => "No server with that name was found".into(),
+        ureq::Error::ConnectionFailed => "Couldn't connect to the server".into(),
+        other => format!("Connection problem: {other}"),
+    }
+}
+
+impl Client {
+    pub fn new(base: &str, device_id: &str) -> Self {
+        Self {
+            agent: make_agent(Duration::from_secs(30)),
+            base: base.trim_end_matches('/').to_owned(),
+            user_id: String::new(),
+            token: String::new(),
+            device_id: device_id.to_owned(),
+        }
+    }
+
+    pub fn with_session(mut self, user_id: &str, token: &str) -> Self {
+        self.user_id = user_id.to_owned();
+        self.token = token.to_owned();
+        self
+    }
+
+    pub fn device_id(&self) -> &str {
+        &self.device_id
+    }
+
+    pub fn auth_header(&self) -> String {
+        let device = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Desktop".into());
+        let mut h = format!(
+            "MediaBrowser Client=\"{APP_NAME}\", Device=\"{}\", DeviceId=\"{}\", Version=\"{}\"",
+            percent_encode(&device),
+            percent_encode(&self.device_id),
+            env!("CARGO_PKG_VERSION"),
+        );
+        if !self.token.is_empty() {
+            h.push_str(&format!(", Token=\"{}\"", percent_encode(&self.token)));
+        }
+        h
+    }
+
+    fn url(&self, path: &str, query: &[(&str, &str)]) -> String {
+        let mut url = format!("{}{path}", self.base);
+        for (i, (k, v)) in query.iter().enumerate() {
+            url.push(if i == 0 { '?' } else { '&' });
+            url.push_str(k);
+            url.push('=');
+            url.push_str(&percent_encode(v));
+        }
+        url
+    }
+
+    pub fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T> {
+        let mut resp = self
+            .agent
+            .get(self.url(path, query))
+            .header("Authorization", self.auth_header())
+            .call()
+            .map_err(describe)?;
+        // Large libraries exceed ureq's default 10 MB body limit.
+        resp.body_mut()
+            .with_config()
+            .limit(256 * 1024 * 1024)
+            .read_json()
+            .map_err(|e| format!("Unexpected answer from the server: {e}"))
+    }
+
+    pub fn post(&self, path: &str, query: &[(&str, &str)], body: &Value) -> Result<ureq::Body> {
+        self.agent
+            .post(self.url(path, query))
+            .header("Authorization", self.auth_header())
+            .send_json(body)
+            .map(|r| r.into_body())
+            .map_err(describe)
+    }
+
+    fn post_json<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)], body: &Value) -> Result<T> {
+        self.post(path, query, body)?
+            .read_json()
+            .map_err(|e| format!("Unexpected answer from the server: {e}"))
+    }
+
+    pub fn get_bytes(&self, url: &str) -> Result<Vec<u8>> {
+        let mut request = self.agent.get(url);
+        // Only the server itself may see the sign-in.
+        if url.strip_prefix(&self.base).is_some_and(|rest| rest.starts_with('/')) {
+            request = request.header("Authorization", self.auth_header());
+        }
+        let resp = request.call().map_err(describe)?;
+        let mut out = Vec::new();
+        resp.into_body()
+            .into_reader()
+            .take(64 * 1024 * 1024)
+            .read_to_end(&mut out)
+            .map_err(|e| e.to_string())?;
+        Ok(out)
+    }
+
+    // ---------------------------------------------------------- sign-in
+
+    /// Finds a working address for what the user typed.
+    pub fn probe(input: &str, device_id: &str) -> Result<(String, ServerInfo)> {
+        let candidates = address_candidates(input);
+        if candidates.is_empty() {
+            return Err("Enter your server's address".into());
+        }
+        let mut last = String::new();
+        for base in candidates {
+            let mut client = Client::new(&base, device_id);
+            client.agent = make_agent(Duration::from_secs(8));
+            match client.get::<ServerInfo>("/System/Info/Public", &[]) {
+                Ok(info) if !info.id.is_empty() => return Ok((base, info)),
+                Ok(_) => last = "That address isn't a Jellyfin server".into(),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
+    pub fn login(&self, name: &str, password: &str) -> Result<AuthResult> {
+        self.post_json("/Users/AuthenticateByName", &[], &json!({"Username": name, "Pw": password}))
+            .map_err(|e| {
+                if e.contains("rejected the sign-in") { "Wrong user name or password".into() } else { e }
+            })
+    }
+
+    pub fn quick_connect_start(&self) -> Result<QuickConnect> {
+        self.post_json("/QuickConnect/Initiate", &[], &json!({}))
+            .map_err(|_| "Quick Connect is turned off on this server".to_owned())
+    }
+
+    pub fn quick_connect_poll(&self, secret: &str) -> Result<QuickConnect> {
+        self.get("/QuickConnect/Connect", &[("secret", secret)])
+    }
+
+    pub fn quick_connect_finish(&self, secret: &str) -> Result<AuthResult> {
+        self.post_json("/Users/AuthenticateWithQuickConnect", &[], &json!({"Secret": secret}))
+    }
+
+    pub fn logout(&self) -> Result<()> {
+        self.post("/Sessions/Logout", &[], &json!({})).map(|_| ())
+    }
+
+    // ---------------------------------------------------------- browsing
+
+    pub fn views(&self) -> Result<Vec<Item>> {
+        let list: ItemList = self.get("/UserViews", &[("userId", &self.user_id)])?;
+        Ok(list
+            .items
+            .into_iter()
+            .filter(|v| !matches!(v.collection_type.as_deref(), Some("livetv" | "books" | "photos")))
+            .collect())
+    }
+
+    pub fn resume(&self) -> Result<Vec<Item>> {
+        let list: ItemList = self.get(
+            "/UserItems/Resume",
+            &[("userId", &self.user_id), ("limit", "20"), ("mediaTypes", "Video"), ("fields", ITEM_FIELDS)],
+        )?;
+        Ok(list.items)
+    }
+
+    /// What the user finished last, the newest first.
+    fn watched(&self) -> Result<Vec<Item>> {
+        let query = [
+            ("userId", self.user_id.as_str()),
+            ("recursive", "true"),
+            ("sortOrder", "Descending"),
+            ("isPlayed", "true"),
+            ("includeItemTypes", "Movie,Episode"),
+            ("sortBy", "DatePlayed"),
+            ("limit", "40"),
+            ("fields", "Genres"),
+        ];
+        Ok(self.get::<ItemList>("/Items", &query)?.items)
+    }
+
+    fn unwatched(&self, sort: &str, limit: &str, more: &[(&str, &str)]) -> Result<Vec<Item>> {
+        let mut query = vec![
+            ("userId", self.user_id.as_str()),
+            ("recursive", "true"),
+            ("sortOrder", "Descending"),
+            ("isPlayed", "false"),
+            ("includeItemTypes", "Movie,Series"),
+            ("sortBy", sort),
+            ("limit", limit),
+            ("fields", ITEM_FIELDS),
+        ];
+        query.extend(more);
+        Ok(self.get::<ItemList>("/Items", &query)?.items)
+    }
+
+    /// Unwatched movies and shows, the best fit for this user first.
+    pub fn suggestions(&self) -> Result<Vec<Item>> {
+        let watched = self.watched()?;
+        Ok(rank_suggestions(self.unwatched("Random", "60", &[("imageTypes", "Backdrop")])?, &watched))
+    }
+
+    /// Rows of suggestions. As long as nothing new was watched, `old` stays as it is,
+    /// apart from titles that were started since.
+    pub fn ideas(&self, old: Option<Ideas>) -> Result<Ideas> {
+        let watched = self.watched()?;
+        let seeds = seeds(&watched);
+        if let Some(mut old) = old.filter(|old| old.seeds == seeds) {
+            let mut all: Vec<Item> = old.lists().flat_map(|l| l.iter().cloned()).collect();
+            all.sort_by(|a, b| a.id.cmp(&b.id));
+            all.dedup_by(|a, b| a.id == b.id);
+            let left = if all.is_empty() { all } else { self.still_unwatched(&all)? };
+            for list in old.lists() {
+                *list = list.iter().filter_map(|i| left.iter().find(|l| l.id == i.id)).cloned().collect();
+            }
+            return Ok(old);
+        }
+        let fresh = |mut items: Vec<Item>, used: &[(String, Vec<Item>)]| {
+            // A show counts as unwatched until its last episode.
+            let known = |i: &Item| i.user_data.played || i.progress().is_some() || seeds.iter().any(|s| s.0 == i.id);
+            // Each title is in one of these rows only, or they would all look alike.
+            items.retain(|i| !known(i) && !used.iter().flat_map(|u| &u.1).any(|u| u.id == i.id));
+            items
+        };
+        let mut because = vec![];
+        for (id, name) in &seeds {
+            // One title that has gone missing shouldn't cost the whole page.
+            let similar = fresh(self.similar(id).unwrap_or_default(), &because);
+            if similar.len() >= 3 {
+                because.push((name.clone(), similar));
+            }
+            if because.len() == 3 {
+                break;
+            }
+        }
+        let (rows, mut genres) = (because.len(), because);
+        for genre in favorite_genres(&watched) {
+            let items = fresh(self.unwatched("Random", "20", &[("genres", &genre)])?, &genres);
+            if items.len() >= 3 {
+                genres.push((genre, items));
+            }
+            if genres.len() == rows + 2 {
+                break;
+            }
+        }
+        let best = fresh(self.unwatched("CommunityRating", "20", &[("minCommunityRating", "6")])?, &[]);
+        let because = genres.drain(..rows).collect();
+        Ok(Ideas { seeds, because, genres, best })
+    }
+
+    /// The Movie Database's numbers of what was watched last, and whether each is a show.
+    pub fn watched_numbers(&self) -> Result<Vec<(i64, bool)>> {
+        let seeds = seeds(&self.watched()?);
+        if seeds.is_empty() {
+            return Ok(vec![]);
+        }
+        let ids: Vec<&str> = seeds.iter().map(|s| s.0.as_str()).collect();
+        let query = [("userId", self.user_id.as_str()), ("ids", &ids.join(",")), ("fields", "ProviderIds")];
+        let items = self.get::<ItemList>("/Items", &query)?.items;
+        let in_order = ids.iter().filter_map(|id| items.iter().find(|i| i.id == *id));
+        Ok(in_order.filter_map(|i| Some((i.tmdb_id()?, i.kind == "Series"))).collect())
+    }
+
+    /// The same suggestions, without those the user has started since.
+    pub fn still_unwatched(&self, items: &[Item]) -> Result<Vec<Item>> {
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        let query = [("userId", self.user_id.as_str()), ("ids", &ids.join(",")), ("fields", ITEM_FIELDS)];
+        let mut found = self.get::<ItemList>("/Items", &query)?.items;
+        found.retain(|i| !i.user_data.played && i.progress().is_none());
+        found.sort_by_key(|i| ids.iter().position(|id| *id == i.id));
+        Ok(found)
+    }
+
+    pub fn next_up(&self, series: Option<&str>) -> Result<Vec<Item>> {
+        let mut q = vec![("userId", self.user_id.as_str()), ("limit", "20"), ("fields", ITEM_FIELDS)];
+        match series {
+            Some(id) => q.push(("seriesId", id)),
+            // Resumable episodes already show under "Continue watching".
+            None => q.push(("enableResumable", "false")),
+        }
+        let list: ItemList = self.get("/Shows/NextUp", &q)?;
+        Ok(list.items)
+    }
+
+    pub fn latest(&self, view: &str) -> Result<Vec<Item>> {
+        self.get(
+            "/Items/Latest",
+            &[("userId", &self.user_id), ("parentId", view), ("limit", "20"), ("fields", ITEM_FIELDS)],
+        )
+    }
+
+    pub fn library_page(&self, q: &LibraryQuery, start: usize, limit: usize) -> Result<ItemList> {
+        let (sort, order) = q.sort.query();
+        let (start, limit) = (start.to_string(), limit.to_string());
+        let mut query = vec![
+            ("userId", self.user_id.as_str()),
+            ("recursive", "true"),
+            ("includeItemTypes", library_item_types(q.collection_type.as_deref())),
+            ("sortBy", sort),
+            ("sortOrder", order),
+            ("startIndex", &start),
+            ("limit", &limit),
+            ("fields", "PrimaryImageAspectRatio"),
+            ("enableImageTypes", "Primary,Backdrop,Thumb"),
+            ("imageTypeLimit", "1"),
+        ];
+        if let Some(p) = &q.parent {
+            query.push(("parentId", p));
+        }
+        if q.unplayed {
+            query.push(("isPlayed", "false"));
+        }
+        if q.favorites {
+            query.push(("isFavorite", "true"));
+        }
+        if let Some(g) = &q.genre {
+            query.push(("genres", g));
+        }
+        self.get("/Items", &query)
+    }
+
+    pub fn genres(&self, view: &str) -> Result<Vec<String>> {
+        let list: ItemList =
+            self.get("/Genres", &[("userId", &self.user_id), ("parentId", view), ("sortBy", "SortName")])?;
+        Ok(list.items.into_iter().map(|g| g.name).collect())
+    }
+
+    pub fn search(&self, term: &str) -> Result<Vec<Item>> {
+        let list: ItemList = self.get(
+            "/Items",
+            &[
+                ("userId", &self.user_id),
+                ("searchTerm", term),
+                ("recursive", "true"),
+                ("limit", "60"),
+                ("includeItemTypes", "Movie,Series,Episode,Video,MusicVideo,MusicAlbum,Audio,BoxSet"),
+                ("fields", "PrimaryImageAspectRatio"),
+            ],
+        )?;
+        Ok(list.items)
+    }
+
+    pub fn search_people(&self, term: &str) -> Result<Vec<Item>> {
+        let list: ItemList =
+            self.get("/Persons", &[("userId", &self.user_id), ("searchTerm", term), ("limit", "20")])?;
+        Ok(list.items)
+    }
+
+    /// Everything in the library that a person worked on, newest first.
+    pub fn titles_with(&self, person: &str) -> Result<Vec<Item>> {
+        let list: ItemList = self.get(
+            "/Items",
+            &[
+                ("userId", &self.user_id),
+                ("personIds", person),
+                ("recursive", "true"),
+                ("includeItemTypes", "Movie,Series,Episode,Video,MusicVideo"),
+                ("sortBy", "PremiereDate,ProductionYear,SortName"),
+                ("sortOrder", "Descending"),
+                ("limit", "500"),
+                ("fields", "PrimaryImageAspectRatio"),
+            ],
+        )?;
+        Ok(list.items)
+    }
+
+    pub fn item(&self, id: &str) -> Result<Item> {
+        self.get(&format!("/Items/{id}"), &[("userId", &self.user_id)])
+    }
+
+    pub fn children(&self, id: &str) -> Result<Vec<Item>> {
+        let list: ItemList = self.get(
+            "/Items",
+            &[
+                ("userId", &self.user_id),
+                ("parentId", id),
+                ("sortBy", "ParentIndexNumber,IndexNumber,SortName"),
+                ("fields", ITEM_FIELDS),
+            ],
+        )?;
+        Ok(list.items)
+    }
+
+    pub fn similar(&self, id: &str) -> Result<Vec<Item>> {
+        let list: ItemList = self
+            .get(&format!("/Items/{id}/Similar"), &[("userId", &self.user_id), ("limit", "16")])?;
+        Ok(list.items)
+    }
+
+    pub fn seasons(&self, series: &str) -> Result<Vec<Item>> {
+        let list: ItemList =
+            self.get(&format!("/Shows/{series}/Seasons"), &[("userId", &self.user_id)])?;
+        Ok(list.items)
+    }
+
+    pub fn episodes(&self, series: &str, season: Option<&str>) -> Result<Vec<Item>> {
+        let mut q = vec![("userId", self.user_id.as_str()), ("fields", ITEM_FIELDS), ("isMissing", "false")];
+        if let Some(s) = season {
+            q.push(("seasonId", s));
+        }
+        let list: ItemList = self.get(&format!("/Shows/{series}/Episodes"), &q)?;
+        Ok(list.items)
+    }
+
+    /// The items that play after `item`, starting with `item` itself.
+    pub fn queue_from(&self, item: &Item) -> Vec<Item> {
+        let found = match (item.kind.as_str(), &item.series_id, &item.album_id) {
+            ("Episode", Some(series), _) => self
+                .get::<ItemList>(
+                    &format!("/Shows/{series}/Episodes"),
+                    &[
+                        ("userId", &self.user_id),
+                        ("startItemId", &item.id),
+                        ("limit", "50"),
+                        ("isMissing", "false"),
+                    ],
+                )
+                .map(|l| l.items),
+            ("Audio", _, Some(album)) => self.children(album).map(|tracks| {
+                tracks.into_iter().skip_while(|t| t.id != item.id).collect()
+            }),
+            _ => Ok(vec![]),
+        };
+        match found {
+            Ok(items) if items.first().is_some_and(|i| i.id == item.id) => items,
+            _ => vec![item.clone()],
+        }
+    }
+
+    pub fn set_favorite(&self, id: &str, on: bool) -> Result<()> {
+        self.toggle(&format!("/UserFavoriteItems/{id}"), on)
+    }
+
+    pub fn set_played(&self, id: &str, on: bool) -> Result<()> {
+        self.toggle(&format!("/UserPlayedItems/{id}"), on)
+    }
+
+    fn toggle(&self, path: &str, on: bool) -> Result<()> {
+        let query = [("userId", self.user_id.as_str())];
+        if on {
+            return self.post(path, &query, &json!({})).map(|_| ());
+        }
+        self.agent
+            .delete(self.url(path, &query))
+            .header("Authorization", self.auth_header())
+            .call()
+            .map(|_| ())
+            .map_err(describe)
+    }
+
+    pub fn image_url(&self, img: &ImageRef, width: u32) -> String {
+        if matches!(img.kind, POSTER | WIDE) {
+            let sizes: &[u32] = if img.kind == POSTER { &[185, 342, 500, 780] } else { &[780, 1280] };
+            let size = sizes.iter().find(|s| **s >= width).map_or("original".into(), |s| format!("w{s}"));
+            return format!("https://image.tmdb.org/t/p/{size}{}", img.tag);
+        }
+        let width = width.to_string();
+        self.url(
+            &format!("/Items/{}/Images/{}", img.item, img.kind),
+            &[("maxWidth", &width), ("quality", "90"), ("tag", &img.tag)],
+        )
+    }
+
+    pub fn trickplay_url(&self, item: &str, width: u32, index: u32, source: &str) -> String {
+        self.url(&format!("/Videos/{item}/Trickplay/{width}/{index}.jpg"), &[("mediaSourceId", source)])
+    }
+
+    // ---------------------------------------------------------- playback
+
+    pub fn playback_info(&self, item: &str, req: &PlaybackRequest) -> Result<PlaybackInfo> {
+        let mut body = json!({
+            "UserId": self.user_id,
+            "MaxStreamingBitrate": req.max_bitrate,
+            "StartTimeTicks": req.start_ticks,
+            "EnableDirectPlay": !req.force_transcode,
+            "EnableDirectStream": !req.force_transcode,
+            "EnableTranscoding": true,
+            "AutoOpenLiveStream": true,
+            "DeviceProfile": device_profile(req.max_bitrate),
+        });
+        if let Some(v) = &req.media_source {
+            body["MediaSourceId"] = json!(v);
+        }
+        if let Some(v) = req.audio_index {
+            body["AudioStreamIndex"] = json!(v);
+        }
+        if let Some(v) = req.subtitle_index {
+            body["SubtitleStreamIndex"] = json!(v);
+        }
+        self.post_json(&format!("/Items/{item}/PlaybackInfo"), &[("userId", &self.user_id)], &body)
+    }
+
+    /// The URL of the untouched original file.
+    pub fn direct_url(&self, item: &Item, source: &MediaSource, session: &str) -> String {
+        let root = if item.kind == "Audio" { "Audio" } else { "Videos" };
+        let source_id = source.id.as_deref().unwrap_or(&item.id);
+        self.url(
+            &format!("/{root}/{}/stream", item.id),
+            &[("static", "true"), ("mediaSourceId", source_id), ("playSessionId", session)],
+        )
+    }
+
+    pub fn absolute(&self, url: &str) -> String {
+        if url.starts_with("http://") || url.starts_with("https://") {
+            url.to_owned()
+        } else {
+            format!("{}/{}", self.base, url.trim_start_matches('/'))
+        }
+    }
+
+    pub fn segments(&self, item: &str) -> Vec<Segment> {
+        self.get::<SegmentList>(&format!("/MediaSegments/{item}"), &[])
+            .map(|l| l.items)
+            .unwrap_or_default()
+    }
+
+    /// Subtitles from the server's subtitle plugins, the best fit first. `language` has
+    /// three letters.
+    pub fn find_subtitles(&self, item: &str, language: &str) -> Result<Vec<RemoteSubtitle>> {
+        let mut found: Vec<RemoteSubtitle> =
+            self.get(&format!("/Items/{item}/RemoteSearch/Subtitles/{language}"), &[]).map_err(no_subtitle_rights)?;
+        found.sort_by_key(|f| std::cmp::Reverse((f.is_hash_match, f.download_count)));
+        Ok(found)
+    }
+
+    /// Has the server save these subtitles with the file. Waits until they are there and
+    /// returns the file with its new list of tracks, and which one is new.
+    pub fn add_subtitles(&self, item: &str, source: &MediaSource, id: &str) -> Result<(MediaSource, i64)> {
+        self.post(&format!("/Items/{item}/RemoteSearch/Subtitles/{}", percent_encode(id)), &[], &json!({}))
+            .map_err(no_subtitle_rights)?;
+        // The server adds the file in its own time, and doesn't say if it couldn't get it.
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_secs(1));
+            let request = PlaybackRequest {
+                max_bitrate: 1_000_000_000,
+                media_source: source.id.clone(),
+                ..Default::default()
+            };
+            let now = self.playback_info(item, &request)?.media_sources.into_iter().next();
+            if let Some((now, new)) = now.and_then(|n| new_subtitles(source, &n).map(|new| (n, new))) {
+                return Ok((now, new));
+            }
+        }
+        Err("The server couldn't get these subtitles. It may have reached a download limit.".into())
+    }
+
+    pub fn report(&self, event: &str, body: &Value) -> Result<()> {
+        self.post(&format!("/Sessions/Playing{event}"), &[], body).map(|_| ())
+    }
+}
+
+fn no_subtitle_rights(e: String) -> String {
+    if e.contains("permission") { "Your account isn't allowed to add subtitles on this server".into() } else { e }
+}
+
+/// The subtitle file in `now` that `before` doesn't have.
+fn new_subtitles(before: &MediaSource, now: &MediaSource) -> Option<i64> {
+    let files = |s: &MediaSource| {
+        s.media_streams.iter().filter(|m| m.kind == "Subtitle" && m.is_external).cloned().collect::<Vec<_>>()
+    };
+    let mut old = files(before);
+    let same = |a: &MediaStream, b: &MediaStream| (&a.path, &a.display_title) == (&b.path, &b.display_title);
+    files(now)
+        .into_iter()
+        .find(|m| match old.iter().position(|o| same(o, m)) {
+            Some(n) => {
+                old.remove(n);
+                false
+            }
+            None => true,
+        })
+        .map(|m| m.index)
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PlaybackRequest {
+    pub start_ticks: i64,
+    pub max_bitrate: i64,
+    pub force_transcode: bool,
+    pub media_source: Option<String>,
+    pub audio_index: Option<i64>,
+    pub subtitle_index: Option<i64>,
+}
+
+/// Tells the server that this client plays every container and codec itself.
+///
+/// mpv bundles FFmpeg, so a profile without container or codec lists ("anything")
+/// is accurate. Transcoding then only happens under a bitrate limit, or as a
+/// fallback when a file won't open.
+fn device_profile(max_bitrate: i64) -> Value {
+    const SUBTITLES: [&str; 12] = [
+        "srt", "subrip", "ass", "ssa", "vtt", "webvtt", "mov_text", "ttml", "pgssub", "dvdsub", "dvbsub", "pgs",
+    ];
+    let mut subs: Vec<Value> =
+        SUBTITLES.iter().map(|f| json!({"Format": f, "Method": "Embed"})).collect();
+    subs.extend(
+        ["srt", "subrip", "ass", "ssa", "vtt", "pgssub", "sub"]
+            .iter()
+            .map(|f| json!({"Format": f, "Method": "External"})),
+    );
+    // Converted video comes in MPEG-TS pieces, not MP4: FFmpeg finds no video or sound
+    // after jumping within a stream made of MP4 pieces, so it could only start at 0:00.
+    json!({
+        "Name": APP_NAME,
+        "MaxStreamingBitrate": max_bitrate,
+        "MaxStaticBitrate": max_bitrate,
+        "MusicStreamingTranscodingBitrate": 384000,
+        "DirectPlayProfiles": [{"Type": "Video"}, {"Type": "Audio"}],
+        "TranscodingProfiles": [
+            {
+                "Type": "Video", "Context": "Streaming", "Protocol": "hls", "Container": "ts",
+                "VideoCodec": "h264,hevc", "AudioCodec": "aac,ac3,eac3",
+                "MaxAudioChannels": "8", "MinSegments": 1, "BreakOnNonKeyFrames": false
+            },
+            {
+                "Type": "Audio", "Context": "Streaming", "Protocol": "http", "Container": "mp3",
+                "AudioCodec": "mp3", "MaxAudioChannels": "2"
+            }
+        ],
+        "ContainerProfiles": [],
+        "CodecProfiles": [],
+        "SubtitleProfiles": subs,
+    })
+}
+
+/// Suggestions for the home page, each list with what it is based on.
+#[derive(Clone, Debug, Default)]
+pub struct Ideas {
+    /// Id and name of what was watched last.
+    seeds: Vec<(String, String)>,
+    /// By the name of a watched title.
+    pub because: Vec<(String, Vec<Item>)>,
+    pub genres: Vec<(String, Vec<Item>)>,
+    pub best: Vec<Item>,
+}
+
+impl Ideas {
+    fn lists(&mut self) -> impl Iterator<Item = &mut Vec<Item>> {
+        self.because.iter_mut().chain(&mut self.genres).map(|l| &mut l.1).chain([&mut self.best])
+    }
+}
+
+/// The latest movies and shows among what was watched.
+fn seeds(watched: &[Item]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
+    for item in watched {
+        let id = item.series_id.as_ref().unwrap_or(&item.id);
+        if out.len() < 6 && !out.iter().any(|s| s.0 == *id) {
+            out.push((id.clone(), item.card_title().to_owned()));
+        }
+    }
+    out
+}
+
+/// The genres watched most, the favorite first.
+fn favorite_genres(watched: &[Item]) -> Vec<String> {
+    let mut counts: Vec<(usize, &String)> = vec![];
+    for genre in watched.iter().flat_map(|w| &w.genres) {
+        match counts.iter_mut().find(|c| c.1 == genre) {
+            Some(count) => count.0 += 1,
+            None => counts.push((1, genre)),
+        }
+    }
+    counts.sort_by_key(|c| std::cmp::Reverse(c.0));
+    counts.into_iter().take(4).map(|c| c.1.clone()).collect()
+}
+
+/// Orders by rating plus how often the genres were watched lately, and keeps the top.
+fn rank_suggestions(mut items: Vec<Item>, watched: &[Item]) -> Vec<Item> {
+    let liked = |genre: &String| watched.iter().filter(|w| w.genres.contains(genre)).count() as f64;
+    let score = |item: &Item| {
+        let best = item.genres.iter().map(liked).fold(0.0, f64::max);
+        // Unrated titles count as slightly below average.
+        item.community_rating.unwrap_or(5.5) + 3.0 * best / watched.len().max(1) as f64
+    };
+    items.retain(|i| !i.user_data.played && i.progress().is_none());
+    items.sort_by(|a, b| score(b).total_cmp(&score(a)));
+    items.truncate(16);
+    items
+}
+
+fn address_candidates(input: &str) -> Vec<String> {
+    let input = input.trim().trim_end_matches('/');
+    if input.is_empty() {
+        return vec![];
+    }
+    // People paste the address of the web client.
+    let input = input.split("/web").next().unwrap_or(input).trim_end_matches('/');
+    if input.starts_with("http://") || input.starts_with("https://") {
+        return vec![input.to_owned()];
+    }
+    let (host, path) = match input.split_once('/') {
+        Some((h, p)) => (h, format!("/{p}")),
+        None => (input, String::new()),
+    };
+    let has_port = host.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok());
+    match (has_port, is_local_host(host)) {
+        (true, true) => vec![format!("http://{host}{path}"), format!("https://{host}{path}")],
+        (true, false) => vec![format!("https://{host}{path}"), format!("http://{host}{path}")],
+        (false, true) => vec![
+            format!("http://{host}:8096{path}"),
+            format!("https://{host}{path}"),
+            format!("http://{host}{path}"),
+        ],
+        (false, false) => vec![
+            format!("https://{host}{path}"),
+            format!("https://{host}:8920{path}"),
+            format!("http://{host}:8096{path}"),
+            format!("http://{host}{path}"),
+        ],
+    }
+}
+
+/// Whether `host` (with or without a port) is on this machine or the home network.
+pub fn is_local_host(host: &str) -> bool {
+    let bare = match host.rsplit_once(':') {
+        Some((h, p)) if p.parse::<u16>().is_ok() => h,
+        _ => host,
+    };
+    if let Ok(ip) = bare.trim_matches(['[', ']']).parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+            IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+        };
+    }
+    !bare.contains('.') || bare.ends_with(".local") || bare.ends_with(".lan") || bare.ends_with(".home.arpa")
+}
+
+/// Whether traffic to `base` could be read by others on the way.
+pub fn is_exposed(base: &str) -> bool {
+    base.strip_prefix("http://")
+        .is_some_and(|rest| !is_local_host(rest.split('/').next().unwrap_or(rest)))
+}
+
+/// Asks the local network for Jellyfin servers (Jellyfin's UDP discovery).
+pub fn discover() -> Vec<DiscoveredServer> {
+    let mut found: Vec<DiscoveredServer> = vec![];
+    let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else { return found };
+    let _ = socket.set_broadcast(true);
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(400)));
+    let _ = socket.send_to(b"Who is JellyfinServer?", "255.255.255.255:7359");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut buf = [0u8; 4096];
+    while Instant::now() < deadline {
+        if let Ok((n, _)) = socket.recv_from(&mut buf)
+            && let Ok(server) = serde_json::from_slice::<DiscoveredServer>(&buf[..n])
+            && !server.address.is_empty()
+            && !found.iter().any(|s| s.id == server.id)
+        {
+            found.push(server);
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggestions_start_from_what_was_watched_last() {
+        let film = |id: &str, genres: &[&str]| Item {
+            id: id.into(),
+            name: id.to_uppercase(),
+            genres: genres.iter().map(|g| g.to_string()).collect(),
+            ..Default::default()
+        };
+        let episode = |id: &str| Item {
+            kind: "Episode".into(),
+            series_id: Some("s".into()),
+            series_name: Some("Show".into()),
+            ..film(id, &["Drama"])
+        };
+        let watched = [film("a", &["Crime"]), episode("e2"), episode("e1"), film("b", &["Crime", "Horror"]), film("c", &["Crime"])];
+        let names: Vec<_> = seeds(&watched).into_iter().map(|s| s.1).collect();
+        assert_eq!(names, ["A", "Show", "B", "C"]);
+        assert_eq!(favorite_genres(&watched), ["Crime", "Drama", "Horror"]);
+    }
+
+    #[test]
+    fn suggestions_prefer_genres_the_user_watches() {
+        let item = |name: &str, rating: f64, genre: &str| Item {
+            name: name.into(),
+            community_rating: Some(rating),
+            genres: vec![genre.into()],
+            ..Default::default()
+        };
+        let watched = [item("", 0.0, "Drama"), item("", 0.0, "Drama")];
+        let mut seen = item("Seen", 9.9, "Drama");
+        seen.user_data.played = true;
+        let ranked = rank_suggestions(vec![item("A", 7.5, "Horror"), seen, item("B", 6.5, "Drama")], &watched);
+        let names: Vec<_> = ranked.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["B", "A"]);
+    }
+
+    #[test]
+    fn pictures_from_elsewhere_have_their_own_address() {
+        let client = Client::new("http://server:8096", "d");
+        let image = ImageRef { item: String::new(), kind: POSTER, tag: "/a.jpg".into() };
+        assert_eq!(client.image_url(&image, 240), "https://image.tmdb.org/t/p/w342/a.jpg");
+        assert_eq!(client.image_url(&image, 960), "https://image.tmdb.org/t/p/original/a.jpg");
+    }
+
+    #[test]
+    fn candidates_prefer_the_likely_scheme() {
+        assert_eq!(address_candidates("192.168.1.5")[0], "http://192.168.1.5:8096");
+        assert_eq!(address_candidates("192.168.1.5:8096")[0], "http://192.168.1.5:8096");
+        assert_eq!(address_candidates("media.example.com")[0], "https://media.example.com");
+        assert_eq!(address_candidates("media.example.com:444/jf/")[0], "https://media.example.com:444/jf");
+        assert_eq!(address_candidates("https://a.example.com/"), ["https://a.example.com"]);
+        assert_eq!(address_candidates("http://nas:8096/web/index.html#/home"), ["http://nas:8096"]);
+        assert!(address_candidates("  ").is_empty());
+    }
+
+    #[test]
+    fn plain_http_is_only_flagged_outside_the_home_network() {
+        assert!(is_exposed("http://media.example.com:8096"));
+        assert!(!is_exposed("http://10.0.0.2:8096"));
+        assert!(!is_exposed("http://nas:8096/jf"));
+        assert!(!is_exposed("https://media.example.com"));
+    }
+
+    #[test]
+    fn track_choice_carries_over_to_another_episode() {
+        let track = |kind: &str, index, lang: &str, title: &str| MediaStream {
+            kind: kind.into(),
+            index,
+            language: Some(lang.into()),
+            title: Some(title.into()),
+            ..Default::default()
+        };
+        let choice = TrackChoice {
+            audio: Some(track("Audio", 2, "ger", "")),
+            subtitle: Some(SubtitleChoice::Track(Box::new(track("Subtitle", 4, "eng", "Signs")))),
+        };
+        // The next episode has its tracks in a different order.
+        let next = [
+            track("Audio", 1, "ger", ""),
+            track("Audio", 2, "eng", ""),
+            track("Subtitle", 3, "eng", "Signs"),
+            track("Subtitle", 4, "eng", "Full"),
+        ];
+        assert_eq!(choice.audio_index(&next), Some(1));
+        assert_eq!(choice.subtitle_index(&next), Some(3));
+        // Without a track in that language the server decides.
+        assert_eq!(choice.audio_index(&next[1..]), None);
+        let off = TrackChoice { subtitle: Some(SubtitleChoice::Off), ..Default::default() };
+        assert_eq!((off.audio_index(&next), off.subtitle_index(&next)), (None, Some(-1)));
+    }
+
+    #[test]
+    fn added_subtitles_are_told_from_the_ones_before() {
+        let file = |index, name: &str| MediaStream {
+            kind: "Subtitle".into(),
+            is_external: true,
+            index,
+            path: Some(format!("/m/{name}.srt")),
+            display_title: Some("English".into()),
+            ..Default::default()
+        };
+        let source = |media_streams| MediaSource { media_streams, ..Default::default() };
+        let before = source(vec![file(0, "a")]);
+        assert_eq!(new_subtitles(&before, &source(vec![file(0, "a"), file(1, "b")])), Some(1));
+        assert_eq!(new_subtitles(&before, &source(vec![file(0, "b"), file(1, "a")])), Some(0));
+        assert_eq!(new_subtitles(&before, &before), None);
+    }
+
+    #[test]
+    fn auth_header_encodes_values() {
+        let c = Client::new("http://x/", "a\"b").with_session("u", "t");
+        let h = c.auth_header();
+        assert!(h.contains("DeviceId=\"a%22b\""), "{h}");
+        assert!(h.ends_with("Token=\"t\""), "{h}");
+        assert_eq!(c.base, "http://x");
+    }
+
+    #[test]
+    fn items_parse_with_missing_and_null_fields() {
+        let item: Item = serde_json::from_str(
+            r#"{"Id":"1","Name":"Pilot","Type":"Episode","SeriesName":"S","ParentIndexNumber":1,
+                "IndexNumber":2,"RunTimeTicks":1000,"UserData":{"PlaybackPositionTicks":250}}"#,
+        )
+        .unwrap();
+        assert_eq!(item.card_title(), "S");
+        assert_eq!(item.card_subtitle(), "S1 E2 · Pilot");
+        assert_eq!(item.progress(), Some(0.25));
+        assert!(item.is_playable());
+    }
+}

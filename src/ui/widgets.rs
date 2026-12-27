@@ -1,0 +1,489 @@
+//! Reusable pieces: cards, rows, buttons and image painting.
+
+use egui::epaint::{Mesh, Vertex, WHITE_UV};
+use egui::text::{LayoutJob, TextFormat, TextWrapping};
+use egui::{
+    Align2, Color32, CornerRadius, CursorIcon, FontId, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2,
+    vec2,
+};
+use egui_phosphor::regular as icon;
+
+use super::theme::{self, Weight, font, icon_font};
+use super::{Action, Cx};
+use crate::api::{ImageRef, Item};
+use crate::config::CardSize;
+use crate::web::Scores;
+
+pub const PAGE_MARGIN: f32 = 36.0;
+const RADIUS: u8 = 10;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum CardShape {
+    Poster,
+    Landscape,
+    Square,
+}
+
+impl CardShape {
+    pub fn for_item(item: &Item) -> Self {
+        if item.is_square() {
+            CardShape::Square
+        } else if matches!(item.kind.as_str(), "Video" | "MusicVideo") {
+            CardShape::Landscape
+        } else {
+            CardShape::Poster
+        }
+    }
+
+    pub fn aspect(self) -> f32 {
+        match self {
+            CardShape::Poster => 2.0 / 3.0,
+            CardShape::Landscape => 16.0 / 9.0,
+            CardShape::Square => 1.0,
+        }
+    }
+
+    pub fn row_width(self, size: CardSize) -> f32 {
+        let scale = match size {
+            CardSize::Small => 0.78,
+            CardSize::Medium => 1.0,
+            CardSize::Large => 1.3,
+        };
+        let width: f32 = match self {
+            CardShape::Poster => 158.0,
+            CardShape::Landscape => 286.0,
+            CardShape::Square => 168.0,
+        };
+        (width * scale).round()
+    }
+}
+
+pub const CARD_TEXT: f32 = 48.0;
+
+/// Paints `text` in at most `rows` lines and returns the space it took.
+pub fn text_block(
+    ui: &Ui,
+    at: egui::Pos2,
+    width: f32,
+    rows: usize,
+    font: FontId,
+    color: Color32,
+    text: &str,
+) -> Vec2 {
+    let mut job = LayoutJob::single_section(text.to_owned(), TextFormat::simple(font, color));
+    job.wrap = TextWrapping {
+        max_width: width,
+        max_rows: rows,
+        break_anywhere: rows == 1,
+        overflow_character: Some('…'),
+    };
+    let galley = ui.painter().layout_job(job);
+    let size = galley.size();
+    ui.painter().galley(at, galley, color);
+    size
+}
+
+/// Fills `rect` with the image, cropping what doesn't fit. Shows a quiet
+/// placeholder until it has loaded.
+pub fn cover_image(ui: &Ui, cx: &mut Cx, rect: Rect, image: Option<&ImageRef>, radius: u8, glyph: &str) {
+    let ppp = ui.ctx().pixels_per_point();
+    let loaded = image.and_then(|i| cx.images.get(ui.ctx(), cx.client, i, rect.width() * ppp));
+    let alpha = loaded.as_ref().map_or(0.0, |l| l.1);
+    if alpha < 1.0 {
+        ui.painter().rect_filled(rect, CornerRadius::same(radius), theme::surface());
+        if image.is_none() {
+            let size = (rect.height() * 0.28).min(48.0);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(size, false), theme::line());
+        }
+    }
+    if let Some((tex, alpha)) = loaded {
+        egui::Image::from_texture((tex.id(), rect.size()))
+            .uv(cover_uv(tex.resolution_vec2(), rect.size()))
+            .corner_radius(CornerRadius::same(radius))
+            .tint(Color32::WHITE.gamma_multiply(alpha))
+            .paint_at(ui, rect);
+    }
+}
+
+/// The part of an image that fills `target` without distortion, centred.
+fn cover_uv(image: Vec2, target: Vec2) -> Rect {
+    let (ia, ta) = (image.x / image.y.max(1.0), target.x / target.y.max(1.0));
+    let size = if ia > ta { vec2(ta / ia, 1.0) } else { vec2(1.0, ia / ta) };
+    Rect::from_center_size(pos2(0.5, 0.5), size)
+}
+
+/// A rectangle that blends between four corner colours:
+/// left-top, right-top, left-bottom, right-bottom.
+pub fn gradient(ui: &Ui, rect: Rect, colors: [Color32; 4]) {
+    let mut mesh = Mesh::default();
+    let corners = [rect.left_top(), rect.right_top(), rect.left_bottom(), rect.right_bottom()];
+    for (pos, color) in corners.into_iter().zip(colors) {
+        mesh.vertices.push(Vertex { pos, uv: WHITE_UV, color });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 2, 3);
+    ui.painter().add(mesh);
+}
+
+pub fn placeholder_icon(item: &Item) -> &'static str {
+    match item.kind.as_str() {
+        "Series" | "Season" | "Episode" => icon::TELEVISION,
+        "MusicAlbum" | "Audio" | "MusicArtist" => icon::MUSIC_NOTES,
+        "BoxSet" | "Playlist" => icon::STACK,
+        "Person" => icon::USER,
+        _ => icon::FILM_SLATE,
+    }
+}
+
+/// A clickable poster or still with its title. `width` excludes nothing: the
+/// card is exactly that wide.
+pub fn card(ui: &mut Ui, cx: &mut Cx, item: &Item, shape: CardShape, width: f32) {
+    let art_h = width / shape.aspect();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, art_h + CARD_TEXT), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} {}", item.card_title(), item.card_subtitle()))
+    });
+    let art = Rect::from_min_size(rect.min, vec2(width, art_h));
+    let active = response.hovered() || response.has_focus();
+    let hover = ui.ctx().animate_bool_with_time(response.id, active, 0.12);
+    let image = if shape == CardShape::Landscape { item.landscape() } else { item.poster() };
+        cover_image(ui, cx, art, image.as_ref(), RADIUS, placeholder_icon(item));
+
+    let mut played_from_button = false;
+    if hover > 0.0 {
+        ui.painter().rect_filled(art, RADIUS, Color32::from_black_alpha((90.0 * hover) as u8));
+        ui.painter().rect_stroke(
+            art,
+            RADIUS,
+            Stroke::new(2.0, theme::accent().gamma_multiply(hover)),
+            StrokeKind::Inside,
+        );
+        if item.is_playable() {
+            let hit = Rect::from_center_size(art.center(), Vec2::splat(52.0));
+            let over = ui.rect_contains_pointer(hit);
+            let color = if over { theme::accent() } else { Color32::from_black_alpha(170) };
+            ui.painter().circle_filled(hit.center(), 26.0, color.gamma_multiply(hover));
+            ui.painter().text(
+                hit.center(),
+                Align2::CENTER_CENTER,
+                icon::PLAY,
+                icon_font(24.0, true),
+                Color32::WHITE.gamma_multiply(hover),
+            );
+            played_from_button = over && response.clicked();
+        }
+    }
+    badges(ui, item, art);
+    if let Some(p) = item.progress() {
+        progress_bar(ui, art, p);
+    }
+
+    let mut y = art.max.y + 9.0;
+    y += text_block(ui, pos2(rect.min.x, y), width, 1, font(13.5, Weight::Medium), theme::TEXT, item.card_title()).y;
+    let subtitle = item.card_subtitle();
+    text_block(ui, pos2(rect.min.x, y + 2.0), width, 1, font(12.0, Weight::Regular), theme::MUTED, &subtitle);
+
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    if played_from_button {
+        cx.actions.push(Action::Play(item.clone(), None, Default::default()));
+    } else if response.clicked() {
+        cx.actions.push(Action::Open(item.clone()));
+    }
+    if item.kind == "Person" {
+        return;
+    }
+    egui::Popup::context_menu(&response).show(|ui| item_menu(ui, cx, item));
+}
+
+fn menu_button(ui: &mut Ui, glyph: &str, label: &str) -> Response {
+    ui.add(egui::Button::new(icon_text(glyph, label, 14.0, Weight::Medium)).frame_when_inactive(false))
+}
+
+fn item_menu(ui: &mut Ui, cx: &mut Cx, item: &Item) {
+    ui.set_min_width(180.0);
+    if item.is_playable() && menu_button(ui, icon::PLAY, "Play").clicked() {
+        cx.actions.push(Action::Play(item.clone(), None, Default::default()));
+    }
+    let data = &item.user_data;
+    let (label, glyph) = if data.played { ("Mark as unwatched", icon::EYE_SLASH) } else { ("Mark as watched", icon::CHECK) };
+    if menu_button(ui, glyph, label).clicked() {
+        cx.actions.push(Action::Played(item.id.clone(), !data.played));
+    }
+    let label = if data.is_favorite { "Remove from favorites" } else { "Add to favorites" };
+    if menu_button(ui, icon::HEART, label).clicked() {
+        cx.actions.push(Action::Favorite(item.id.clone(), !data.is_favorite));
+    }
+}
+
+fn badges(ui: &Ui, item: &Item, art: Rect) {
+    let corner = art.right_top() + vec2(-8.0, 8.0);
+    if item.user_data.played {
+        let c = corner + vec2(-11.0, 11.0);
+        ui.painter().circle_filled(c, 11.0, theme::accent_deep());
+        ui.painter().text(c, Align2::CENTER_CENTER, icon::CHECK, icon_font(13.0, false), Color32::WHITE);
+    } else if let Some(n) = item.user_data.unplayed_item_count.filter(|n| *n > 0) {
+        let galley =
+            ui.painter().layout_no_wrap(n.to_string(), font(11.5, Weight::SemiBold), Color32::WHITE);
+        let size = vec2((galley.size().x + 14.0).max(22.0), 22.0);
+        let r = Rect::from_min_size(corner - vec2(size.x, 0.0), size);
+        ui.painter().rect_filled(r, 11.0, theme::accent_deep());
+        ui.painter().galley(r.center() - galley.size() / 2.0, galley, Color32::WHITE);
+    }
+}
+
+pub fn progress_bar(ui: &Ui, art: Rect, progress: f32) {
+    let track = Rect::from_min_max(
+        pos2(art.min.x + 8.0, art.max.y - 12.0),
+        pos2(art.max.x - 8.0, art.max.y - 8.0),
+    );
+    ui.painter().rect_filled(track, 2.0, Color32::from_black_alpha(170));
+    let done = Rect::from_min_size(track.min, vec2(track.width() * progress, track.height()));
+    ui.painter().rect_filled(done, 2.0, theme::accent());
+}
+
+/// An icon followed by text, for buttons and labels. The icon gets its own font,
+/// because Inter has different glyphs at some of the icon codepoints.
+pub fn icon_text(glyph: &str, text: &str, size: f32, weight: Weight) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    // PLACEHOLDER takes on the colour of the widget it is placed in.
+    let color = Color32::PLACEHOLDER;
+    let format = |font| TextFormat { valign: egui::Align::Center, ..TextFormat::simple(font, color) };
+    if !glyph.is_empty() {
+        job.append(glyph, 0.0, format(icon_font(size * 1.2, false)));
+    }
+    job.append(text, if glyph.is_empty() { 0.0 } else { size * 0.55 }, format(font(size, weight)));
+    job
+}
+
+pub fn section_title(ui: &mut Ui, text: &str) {
+    ui.label(egui::RichText::new(text).font(font(18.0, Weight::SemiBold)).color(theme::TEXT));
+}
+
+/// A titled, horizontally scrolling row that reaches the window's edge.
+pub fn row(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
+    ui.add_space(14.0);
+    let id = ui.scope_id().with(("row", title));
+    let mut scroll = 0.0;
+    ui.horizontal(|ui| {
+        ui.add_space(PAGE_MARGIN);
+        section_title(ui, title);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(PAGE_MARGIN);
+            let step = (ui.ctx().content_rect().width() * 0.6).max(300.0);
+            if icon_button(ui, icon::CARET_RIGHT, "Scroll right", 30.0).clicked() {
+                scroll = -step;
+            }
+            if icon_button(ui, icon::CARET_LEFT, "Scroll left", 30.0).clicked() {
+                scroll = step;
+            }
+        });
+    });
+    egui::ScrollArea::horizontal()
+        .id_salt(id)
+        .auto_shrink([false, true])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            if scroll != 0.0 {
+                ui.scroll_with_delta(vec2(scroll, 0.0));
+            }
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 18.0;
+                ui.add_space(PAGE_MARGIN);
+                content(ui);
+                ui.add_space(PAGE_MARGIN);
+            });
+        });
+}
+
+pub fn card_row(ui: &mut Ui, cx: &mut Cx, title: &str, items: &[Item], shape: Option<CardShape>) {
+    if items.is_empty() {
+        return;
+    }
+    let shape = shape.unwrap_or_else(|| CardShape::for_item(&items[0]));
+    let width = shape.row_width(cx.settings.look.card_size);
+    row(ui, title, |ui| {
+        for item in items {
+            ui.push_id(&item.id, |ui| card(ui, cx, item, shape, width));
+        }
+    });
+}
+
+/// A titled block of cards that wraps onto as many lines as it needs.
+pub fn card_grid(ui: &mut Ui, cx: &mut Cx, title: &str, items: &[Item], shape: CardShape) {
+    if items.is_empty() {
+        return;
+    }
+    ui.add_space(14.0);
+    ui.horizontal(|ui| {
+        ui.add_space(PAGE_MARGIN);
+        section_title(ui, title);
+    });
+    ui.add_space(4.0);
+    let gap = 18.0;
+    let card_w = shape.row_width(cx.settings.look.card_size);
+    let width = ui.available_width() - 2.0 * PAGE_MARGIN;
+    let columns = ((width + gap) / (card_w + gap)).floor().max(1.0) as usize;
+    for line in items.chunks(columns) {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(PAGE_MARGIN);
+            for item in line {
+                ui.push_id(&item.id, |ui| card(ui, cx, item, shape, card_w));
+                ui.add_space(gap);
+            }
+        });
+    }
+}
+
+/// Grey shapes in place of a row that is still loading.
+pub fn skeleton_row(ui: &mut Ui, title: &str, shape: CardShape, size: CardSize) {
+    row(ui, title, |ui| {
+        for _ in 0..8 {
+            let w = shape.row_width(size);
+            let (r, _) = ui.allocate_exact_size(vec2(w, w / shape.aspect() + CARD_TEXT), Sense::hover());
+            let art = Rect::from_min_size(r.min, vec2(w, w / shape.aspect()));
+            ui.painter().rect_filled(art, RADIUS, theme::surface());
+        }
+    });
+}
+
+pub fn icon_button(ui: &mut Ui, glyph: &str, label: &str, size: f32) -> Response {
+    icon_toggle(ui, glyph, label, size, false)
+}
+
+pub fn icon_toggle(ui: &mut Ui, glyph: &str, label: &str, size: f32, on: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.has_focus(), 0.1);
+    let bg = theme::surface().lerp_to_gamma(theme::surface_hover(), hover);
+    ui.painter().circle_filled(rect.center(), size / 2.0, bg);
+    let color = if on { theme::accent() } else { theme::TEXT };
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(size * 0.48, on), color);
+    response.on_hover_text(label).on_hover_cursor(CursorIcon::PointingHand)
+}
+
+pub fn switch(ui: &mut Ui, on: &mut bool, title: &str) {
+    let (rect, mut response) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, *on, title));
+    let t = ui.ctx().animate_bool_responsive(response.id, *on);
+    let fill = theme::surface_hover().lerp_to_gamma(theme::accent_deep(), t);
+    ui.painter().rect_filled(rect, 12.0, fill);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            14.0,
+            egui::Stroke::new(1.5, theme::accent()),
+            egui::StrokeKind::Outside,
+        );
+    }
+    let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
+    ui.painter().circle_filled(pos2(x, rect.center().y), 9.0, Color32::WHITE);
+    response.on_hover_cursor(CursorIcon::PointingHand);
+}
+
+pub fn primary_button(ui: &mut Ui, glyph: &str, text: &str) -> Response {
+    let mut text = icon_text(glyph, text, 15.0, Weight::SemiBold);
+    for section in &mut text.sections {
+        section.format.color = Color32::WHITE;
+    }
+    ui.add(egui::Button::new(text).fill(theme::accent_deep()).corner_radius(10).min_size(vec2(0.0, 44.0)))
+        .on_hover_cursor(CursorIcon::PointingHand)
+}
+
+pub fn pill(ui: &mut Ui, text: &str) {
+    egui::Frame::new()
+        .fill(theme::surface())
+        .corner_radius(6)
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(text).font(font(12.0, Weight::Medium)).color(theme::MUTED));
+        });
+}
+
+/// The scores that are known, each a link where there is a page to open.
+pub fn score_pills(ui: &mut Ui, found: &Scores, imdb_id: &str) {
+    if found.imdb.is_none() && found.rotten_tomatoes.is_none() && found.audience.is_none() && found.problem.is_none() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if let Some(score) = found.imdb {
+            let url = format!("https://www.imdb.com/title/{imdb_id}/");
+            let pill = score_pill(ui, "IMDb", &format!("{score:.1}"), Color32::from_rgb(245, 197, 24));
+            linked(ui, pill, "Open on IMDb", Some(&url));
+        }
+        let (red, green) = (Color32::from_rgb(250, 92, 66), Color32::from_rgb(120, 190, 70));
+        let page = found.tomatoes_url.as_deref();
+        if let Some(score) = found.rotten_tomatoes {
+            // Rotten Tomatoes calls 60% and up fresh.
+            let (color, word) = if score >= 60 { (red, "Fresh") } else { (green, "Rotten") };
+            let pill = score_pill(ui, "Rotten Tomatoes", &format!("{score}%"), color);
+            linked(ui, pill, &format!("{word}, from critics"), page);
+        }
+        if let Some(score) = found.audience {
+            let pill = score_pill(ui, "Audience", &format!("{score}%"), if score >= 60 { red } else { green });
+            linked(ui, pill, "Viewers on Rotten Tomatoes", page);
+        }
+        if let Some(problem) = found.problem {
+            ui.label(egui::RichText::new(problem).color(theme::WARN));
+        }
+    });
+}
+
+fn linked(ui: &Ui, pill: Response, hint: &str, url: Option<&str>) {
+    let pill = pill.on_hover_text(hint);
+    if let Some(url) = url
+        && pill.on_hover_cursor(CursorIcon::PointingHand).clicked()
+    {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+    }
+}
+
+/// A score with the name of the site it comes from.
+fn score_pill(ui: &mut Ui, site: &str, score: &str, color: Color32) -> egui::Response {
+    let frame = egui::Frame::new().fill(theme::surface()).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 5));
+    let inner = frame.show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 7.0;
+        let label = |text: &str, color| {
+            egui::Label::new(egui::RichText::new(text).font(font(13.5, Weight::Bold)).color(color)).selectable(false)
+        };
+        ui.add(label(site, color));
+        ui.add(label(score, theme::TEXT));
+    });
+    inner.response.interact(Sense::click())
+}
+
+/// A centred message for empty lists and failures.
+pub fn notice(ui: &mut Ui, glyph: &str, title: &str, detail: &str) {
+    ui.add_space((ui.available_height() * 0.3).clamp(40.0, 240.0));
+    ui.vertical_centered(|ui| {
+        ui.label(egui::RichText::new(glyph).font(icon_font(44.0, false)).color(theme::MUTED));
+        ui.label(egui::RichText::new(title).font(font(18.0, Weight::SemiBold)));
+        ui.label(egui::RichText::new(detail).color(theme::MUTED));
+    });
+}
+
+pub fn error_notice(ui: &mut Ui, error: &str) -> bool {
+    notice(ui, icon::WARNING_CIRCLE, "Couldn't load this", error);
+    ui.vertical_centered(|ui| ui.button("Try again").clicked()).inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cover_crops_the_longer_side() {
+        let uv = cover_uv(vec2(200.0, 100.0), vec2(100.0, 100.0));
+        assert_eq!((uv.min.x, uv.max.x, uv.min.y, uv.max.y), (0.25, 0.75, 0.0, 1.0));
+        let uv = cover_uv(vec2(100.0, 200.0), vec2(100.0, 100.0));
+        assert_eq!((uv.min.x, uv.max.x, uv.min.y, uv.max.y), (0.0, 1.0, 0.25, 0.75));
+    }
+}

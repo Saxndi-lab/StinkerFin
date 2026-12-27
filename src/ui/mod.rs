@@ -1,0 +1,63 @@
+pub mod browse;
+pub mod cast;
+pub mod detail;
+pub mod downloads;
+pub mod login;
+pub mod look;
+pub mod person;
+pub mod requests;
+pub mod settings;
+pub mod syncplay;
+pub mod theme;
+pub mod widgets;
+
+use std::sync::Arc;
+
+use crate::api::{Client, Item, TrackChoice};
+use crate::cast::Device;
+use crate::config::Settings;
+use crate::discord::Status;
+use crate::images::Images;
+use crate::seerr::{Seerr, Title};
+use crate::tasks::Load;
+use crate::update::Updater;
+
+/// What a page asks the app to do. Pages never change app state themselves.
+#[allow(clippy::large_enum_variant)] // Made a few times per click, never stored.
+pub enum Action {
+    /// The item may also be a person.
+    Open(Item),
+    /// `None` resumes where the user stopped.
+    Play(Item, Option<f64>, TrackChoice),
+    Favorite(String, bool),
+    Played(String, bool),
+    /// A title from Seerr, which may not be in the library.
+    OpenTitle(Box<Title>),
+    /// Connect to a device to play on, or leave the current one.
+    Cast(Option<Device>),
+    /// Watch together: start a group with this name, or join one by its id.
+    StartGroup(String),
+    JoinGroup(String),
+    LeaveGroup,
+    /// Open again what the group is watching.
+    RejoinPlayback,
+    /// Something was requested, so lists of requests are out of date.
+    Requested,
+    ConnectSeerr,
+    ForgetSeerr,
+    SaveSettings,
+    CheckForUpdate,
+    InstallUpdate,
+    SignOut,
+}
+
+/// Shared by all pages while they draw.
+pub struct Cx<'a> {
+    pub client: &'a Arc<Client>,
+    pub images: &'a mut Images,
+    pub settings: &'a mut Settings,
+    pub discord: Status,
+    pub seerr: &'a Load<Arc<Seerr>>,
+    pub updates: &'a Updater,
+    pub actions: Vec<Action>,
+}
