@@ -9,6 +9,7 @@ mod config;
 mod discord;
 mod images;
 mod mpv;
+mod offline;
 mod player;
 mod seerr;
 mod syncplay;

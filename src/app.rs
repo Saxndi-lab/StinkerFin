@@ -1,17 +1,18 @@
 //! Ties the pages, the player and the saved state together.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, CursorIcon, Key, PointerButton, Rect, Sense, Ui, vec2};
 use egui_phosphor::regular as icon;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::api::{Client, Item, TrackChoice};
+use crate::api::{Client, unreachable, Item, TrackChoice};
 use crate::cast::{self, Cast};
 use crate::config::Config;
 use crate::discord::Discord;
 use crate::images::Images;
+use crate::offline::Offline;
 use crate::player::{Outcome, Player, Together};
 use crate::seerr::Seerr;
 use crate::syncplay::{Do, SyncPlay};
@@ -21,6 +22,7 @@ use crate::ui::cast::{Ask, Bar, Devices};
 use crate::ui::detail::Detail;
 use crate::ui::downloads::Downloads;
 use crate::ui::login::Login;
+use crate::ui::offline::OnThisPc;
 use crate::ui::person::Person;
 use crate::ui::requests::{Requests, TitlePage};
 use crate::ui::syncplay::Groups;
@@ -28,6 +30,8 @@ use crate::ui::theme::{self, Weight, font, icon_font};
 use crate::ui::widgets::{icon_button, icon_text};
 use crate::ui::{Action, Cx, settings};
 use crate::update::{self, Updater};
+
+const LOOK_AGAIN: Duration = Duration::from_secs(20);
 
 enum Page {
     Home,
@@ -38,6 +42,7 @@ enum Page {
     Requests(Box<Requests>),
     Title(Box<TitlePage>),
     Downloads(Box<Downloads>),
+    OnThisPc(Box<OnThisPc>),
     Devices(Box<Devices>),
     Groups(Box<Groups>),
     Settings,
@@ -45,6 +50,9 @@ enum Page {
 
 struct SignedIn {
     client: Arc<Client>,
+    offline: Arc<Offline>,
+    /// When the server was last asked whether it is back.
+    asked: Instant,
     user: String,
     server: String,
     views: Load<Vec<Item>>,
@@ -86,13 +94,15 @@ fn native_window(cc: &eframe::CreationContext<'_>) -> i64 {
 }
 
 impl SignedIn {
-    fn new(ctx: &egui::Context, client: Client, user: String, server: String) -> Self {
+    fn new(ctx: &egui::Context, client: Client, user: String, server: String, folder: &str) -> Self {
         let client = Arc::new(client);
         let c = client.clone();
         let mut home = Home::default();
         home.load(ctx, &client, &[]);
         Self {
             views: Load::start(ctx, move || c.views()),
+            offline: Offline::open(ctx, client.clone(), folder),
+            asked: Instant::now(),
             client,
             user,
             server,
@@ -129,6 +139,35 @@ impl SignedIn {
         self.views.value.as_deref().unwrap_or(&[])
     }
 
+    /// The server answered: brings what was watched here and there to the same state.
+    fn connected(&mut self, ctx: &egui::Context) {
+        let news = self.offline.has_unsent() || !self.offline.is_online();
+        self.offline.set_online(true);
+        let offline = self.offline.clone();
+        let sync = Load::start(ctx, move || {
+            // The next answer is a new chance.
+            let _ = offline.sync();
+            Ok(())
+        });
+        if news {
+            // As a change, so the pages reload afterwards.
+            self.changes.push(sync);
+        }
+    }
+
+    /// Asks again for a server that couldn't be reached, and brings it up to date.
+    fn look_for_server(&mut self, ctx: &egui::Context) {
+        if self.asked.elapsed() < LOOK_AGAIN || self.views.is_loading() {
+            return;
+        }
+        if !self.offline.is_online() || self.offline.has_unsent() {
+            self.asked = Instant::now();
+            let c = self.client.clone();
+            self.views.reload(ctx, move || c.views());
+        }
+        ctx.request_repaint_after(LOOK_AGAIN);
+    }
+
     /// Reloads everything that shows watch state.
     fn refresh(&mut self, ctx: &egui::Context) {
         let views = self.views().to_vec();
@@ -136,11 +175,11 @@ impl SignedIn {
         for (_, page) in &mut self.stack {
             match page {
                 Page::Library(p) => p.refresh(ctx, &self.client),
-                Page::Detail(p) => p.refresh(ctx, &self.client),
+                Page::Detail(p) => p.refresh(ctx, &self.offline),
                 Page::Person(p) => p.refresh(ctx, &self.client),
                 Page::Search(p) => p.refresh(ctx, &self.client),
                 Page::Home | Page::Settings | Page::Requests(_) | Page::Title(_) => {}
-                Page::Downloads(_) | Page::Devices(_) | Page::Groups(_) => {}
+                Page::Downloads(_) | Page::OnThisPc(_) | Page::Devices(_) | Page::Groups(_) => {}
             }
         }
     }
@@ -181,7 +220,8 @@ impl App {
             && let Some(token) = s.token()
         {
             let client = Client::new(&s.server, &self.config.device_id).with_session(&s.user_id, &token);
-            let main = SignedIn::new(ctx, client, s.user_name.clone(), s.server_name.clone());
+            let folder = &self.config.settings.download_folder;
+            let main = SignedIn::new(ctx, client, s.user_name.clone(), s.server_name.clone(), folder);
             self.screen = Screen::Main(Box::new(main));
             self.connect_seerr(ctx);
         }
@@ -199,13 +239,14 @@ impl App {
     }
 
     fn sign_out(&mut self, ctx: &egui::Context, tell_server: bool) {
-        if let Screen::Main(main) = &self.screen
-            && tell_server
-        {
-            let client = main.client.clone();
-            tasks::spawn(move || {
-                let _ = client.logout();
-            });
+        if let Screen::Main(main) = &self.screen {
+            main.offline.close();
+            if tell_server {
+                let client = main.client.clone();
+                tasks::spawn(move || {
+                    let _ = client.logout();
+                });
+            }
         }
         self.config.session = None;
         self.cast = None;
@@ -228,8 +269,8 @@ impl App {
 
     fn open_player(&mut self, ctx: &egui::Context, item: Item, start: Option<f64>, choice: TrackChoice) {
         let Screen::Main(main) = &self.screen else { return };
-        let client = main.client.clone();
-        match Player::open(ctx, self.window, client, self.config.settings.clone(), item, start, choice) {
+        let offline = main.offline.clone();
+        match Player::open(ctx, self.window, offline, self.config.settings.clone(), item, start, choice) {
             Ok(p) => {
                 ctx.memory_mut(|m| m.stop_text_input());
                 self.player = Some(p);
@@ -265,7 +306,7 @@ impl App {
                 let page = if item.kind == "Person" {
                     Page::Person(Box::new(Person::new(ctx, &main.client, item)))
                 } else {
-                    Page::Detail(Box::new(Detail::new(ctx, &main.client, item)))
+                    Page::Detail(Box::new(Detail::new(ctx, &main.offline, item)))
                 };
                 main.push(page);
             }
@@ -278,6 +319,11 @@ impl App {
                 let c = main.client.clone();
                 main.changes.push(Load::start(ctx, move || c.set_played(&id, on)));
             }
+            Action::DownloadShow(id, unwatched) => {
+                let offline = main.offline.clone();
+                main.changes.push(Load::start(ctx, move || offline.add_show(&id, unwatched)));
+            }
+            Action::ShowOffline => main.go(Page::OnThisPc(Box::default())),
             Action::Cast(Some(_)) if self.sync.is_some() => {
                 self.show_toast(ctx, "Leave the SyncPlay group first to cast to a device".into());
             }
@@ -297,6 +343,7 @@ impl App {
             }
             Action::SaveSettings => {
                 let s = &self.config.settings;
+                main.offline.set_folder(&s.download_folder);
                 self.discord.configure(s.discord, &s.discord_app_id);
                 self.config.save();
             }
@@ -324,7 +371,12 @@ impl App {
         let Screen::Main(main) = &mut self.screen else { return };
 
         if main.views.poll() {
-            if main.views.value.is_some() {
+            main.asked = Instant::now();
+            if main.views.error.as_deref().is_some_and(unreachable) {
+                main.offline.set_online(false);
+            }
+            if main.views.error.is_none() {
+                main.connected(&ctx);
                 let views = main.views().to_vec();
                 main.home.load_latest(&ctx, &main.client, &views);
             } else if main.views.error.as_deref().is_some_and(|e| e.contains("rejected the sign-in")) {
@@ -334,6 +386,7 @@ impl App {
                 return;
             }
         }
+        main.look_for_server(&ctx);
         self.seerr.poll();
         let mut finished = false;
         let mut failed = None;
@@ -376,6 +429,7 @@ impl App {
 
         let mut cx = Cx {
             client: &main.client,
+            offline: &main.offline,
             images: &mut self.images,
             settings: &mut self.config.settings,
             discord: self.discord.status(),
@@ -402,6 +456,7 @@ impl App {
                 Page::Requests(p) => p.ui(ui, &mut cx),
                 Page::Title(p) => p.ui(ui, &mut cx),
                 Page::Downloads(p) => p.ui(ui, &mut cx),
+                Page::OnThisPc(p) => p.ui(ui, &mut cx),
                 Page::Devices(p) => p.ui(ui, &mut cx, self.cast.as_ref()),
                 Page::Groups(p) => p.ui(ui, &mut cx, &main.user, self.sync.as_ref()),
                 Page::Settings => settings::ui(ui, &mut cx, &main.user, &main.server),
@@ -570,6 +625,13 @@ fn sidebar(ui: &mut Ui, main: &mut SignedIn, has_seerr: bool, updates: &Updater)
             let on = matches!(current, Page::Downloads(_));
             if has_seerr && nav(ui, icon::DOWNLOAD_SIMPLE, "Downloads", on, compact) {
                 go = Some(Page::Downloads(Box::default()));
+            }
+            let label = match main.offline.overall() {
+                Some(done) => format!("On this PC  ·  {:.0}%", (done * 100.0).floor()),
+                None => "On this PC".into(),
+            };
+            if nav(ui, icon::HARD_DRIVES, &label, matches!(current, Page::OnThisPc(_)), compact) {
+                go = Some(Page::OnThisPc(Box::default()));
             }
             ui.add_space(14.0);
             let settings_on = matches!(current, Page::Settings);

@@ -85,6 +85,8 @@ pub struct Settings {
     pub subtitle_language: String,
     pub discord: bool,
     pub check_updates: bool,
+    /// Where downloaded videos go. Empty for the app's own folder.
+    pub download_folder: String,
     /// Lets the app see the releases while the repository is private.
     #[serde(with = "secret_text")]
     pub update_token: String,
@@ -121,6 +123,7 @@ impl Default for Settings {
             subtitle_language: "eng".into(),
             discord: false,
             check_updates: true,
+            download_folder: String::new(),
             update_token: String::new(),
             discord_app_id: String::new(),
             seerr_address: String::new(),

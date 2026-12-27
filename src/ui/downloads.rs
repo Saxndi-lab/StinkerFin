@@ -157,7 +157,7 @@ fn row(ui: &mut Ui, cx: &mut Cx, w: &Wanted) {
     ui.add_space(2.0);
 }
 
-fn bar(ui: &Ui, at: egui::Pos2, width: f32, height: f32, done: f32) {
+pub fn bar(ui: &Ui, at: egui::Pos2, width: f32, height: f32, done: f32) {
     let track = Rect::from_min_size(at, vec2(width, height));
     ui.painter().rect_filled(track, height / 2.0, theme::line());
     if done > 0.0 {
@@ -179,7 +179,7 @@ fn amount(downloads: &[Download]) -> String {
     text
 }
 
-fn duration(secs: u64) -> String {
+pub fn duration(secs: u64) -> String {
     match secs {
         0..60 => "less than a minute".into(),
         60..3600 => format!("{} min", secs / 60),

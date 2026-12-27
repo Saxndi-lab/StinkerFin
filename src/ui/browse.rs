@@ -12,7 +12,7 @@ use super::widgets::{
     placeholder_icon, primary_button, skeleton_row, text_block,
 };
 use super::{Action, Cx, look, requests};
-use crate::api::{Client, Ideas, Item, ItemList, LibraryQuery, SortBy};
+use crate::api::{Client, Ideas, Item, ItemList, LibraryQuery, SortBy, unreachable};
 use crate::config::Banner;
 use crate::player::format_time;
 use crate::seerr::{Availability, Title};
@@ -92,6 +92,16 @@ impl Home {
         }
         let failed = self.resume.error.clone().filter(|_| self.resume.value.is_none());
         if let Some(e) = failed {
+            if unreachable(&e) && cx.offline.has_ready() {
+                let hint = "You can still watch what is on this PC. This page comes back once your server does.";
+                notice(ui, icon::WIFI_SLASH, "Can't reach your server", hint);
+                ui.vertical_centered(|ui| {
+                    if primary_button(ui, icon::HARD_DRIVES, "Show what's on this PC").clicked() {
+                        cx.actions.push(Action::ShowOffline);
+                    }
+                });
+                return;
+            }
             if error_notice(ui, &e) {
                 let views: Vec<Item> = self.latest.iter().map(|l| l.0.clone()).collect();
                 self.load(ui.ctx(), cx.client, &views);

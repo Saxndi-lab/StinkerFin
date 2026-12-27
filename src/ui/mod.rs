@@ -4,6 +4,7 @@ pub mod detail;
 pub mod downloads;
 pub mod login;
 pub mod look;
+pub mod offline;
 pub mod person;
 pub mod requests;
 pub mod settings;
@@ -18,6 +19,7 @@ use crate::cast::Device;
 use crate::config::Settings;
 use crate::discord::Status;
 use crate::images::Images;
+use crate::offline::Offline;
 use crate::seerr::{Seerr, Title};
 use crate::tasks::Load;
 use crate::update::Updater;
@@ -31,6 +33,10 @@ pub enum Action {
     Play(Item, Option<f64>, TrackChoice),
     Favorite(String, bool),
     Played(String, bool),
+    /// Keep every episode of this show on this PC, or only the unwatched ones.
+    DownloadShow(String, bool),
+    /// Opens the list of what is on this PC.
+    ShowOffline,
     /// A title from Seerr, which may not be in the library.
     OpenTitle(Box<Title>),
     /// Connect to a device to play on, or leave the current one.
@@ -54,6 +60,7 @@ pub enum Action {
 /// Shared by all pages while they draw.
 pub struct Cx<'a> {
     pub client: &'a Arc<Client>,
+    pub offline: &'a Arc<Offline>,
     pub images: &'a mut Images,
     pub settings: &'a mut Settings,
     pub discord: Status,

@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 
 use crate::APP_NAME;
 
+/// Marks an address as a file on this PC.
+pub const LOCAL: &str = "local:";
 pub const TICKS_PER_SECOND: f64 = 10_000_000.0;
 /// Pictures from The Movie Database, for titles that aren't on the server.
 pub const POSTER: &str = "tmdb-poster";
@@ -70,7 +72,7 @@ pub struct QuickConnect {
     pub authenticated: bool,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct UserData {
     pub playback_position_ticks: i64,
@@ -78,9 +80,10 @@ pub struct UserData {
     pub unplayed_item_count: Option<i64>,
     pub is_favorite: bool,
     pub played: bool,
+    pub last_played_date: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Person {
     pub id: String,
@@ -91,14 +94,14 @@ pub struct Person {
     pub primary_image_tag: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Chapter {
     pub start_position_ticks: i64,
     pub name: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Trickplay {
     pub width: u32,
@@ -110,7 +113,7 @@ pub struct Trickplay {
     pub interval: u32,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct MediaStream {
     #[serde(rename = "Type")]
@@ -144,7 +147,7 @@ pub struct RemoteSubtitle {
     pub is_hash_match: Option<bool>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct MediaSource {
     pub id: Option<String>,
@@ -212,7 +215,7 @@ fn best_match(streams: &[MediaStream], wanted: &MediaStream) -> Option<i64> {
         .map(|m| m.index)
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Item {
     pub id: String,
@@ -329,6 +332,18 @@ impl Item {
         Some(ImageRef { item: id.clone(), kind: "Backdrop", tag: tag.clone() })
     }
 
+    /// Pictures for the timeline: the smallest that still look sharp, with their width.
+    pub fn preview(&self, source: &str) -> Option<(u32, &Trickplay)> {
+        let mut sizes: Vec<_> = self
+            .trickplay
+            .get(source)?
+            .values()
+            .filter(|t| t.interval > 0 && t.tile_width > 0 && t.tile_height > 0)
+            .collect();
+        sizes.sort_by_key(|t| t.width);
+        sizes.iter().find(|t| t.width >= 300).or(sizes.last()).map(|t| (t.width, *t))
+    }
+
     pub fn episode_code(&self) -> Option<String> {
         match (self.parent_index_number, self.index_number) {
             (Some(s), Some(e)) => Some(format!("S{s} E{e}")),
@@ -371,7 +386,7 @@ pub struct PlaybackInfo {
     pub error_code: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Segment {
     #[serde(rename = "Type")]
@@ -490,6 +505,29 @@ fn describe(err: ureq::Error) -> String {
         ureq::Error::ConnectionFailed => "Couldn't connect to the server".into(),
         other => format!("Connection problem: {other}"),
     }
+}
+
+/// Whether an error means that there is no connection to the server, or that the server
+/// behind it is down.
+pub fn unreachable(error: &str) -> bool {
+    const SIGNS: [&str; 7] = [
+        "took too long",
+        "No server with that name",
+        "Couldn't connect",
+        "Connection problem",
+        "error 502",
+        "error 503",
+        "error 504",
+    ];
+    SIGNS.iter().any(|s| error.contains(s))
+}
+
+/// The rest of a file, and the size of the whole file if the server said it.
+pub struct Rest {
+    pub body: ureq::Body,
+    pub size: Option<u64>,
+    /// Where `body` starts.
+    pub from: u64,
 }
 
 impl Client {
@@ -984,8 +1022,65 @@ impl Client {
         )
     }
 
+    /// The original file from byte `from` on.
+    pub fn download(&self, item: &Item, source: &MediaSource, from: u64) -> Result<Rest> {
+        // The first request goes where the server checks the permission to download and
+        // notes it in its activity log. The rest would only fill that log.
+        let url = match from {
+            0 => self.url(&format!("/Items/{}/Download", source.id.as_deref().unwrap_or(&item.id)), &[]),
+            _ => self.direct_url(item, source, ""),
+        };
+        let answer = self
+            .agent
+            .get(url)
+            .config()
+            .timeout_global(None)
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            // A connection can go silent without closing. The next request continues there.
+            .timeout_recv_body(Some(Duration::from_secs(600)))
+            .build()
+            .header("Authorization", self.auth_header())
+            .header("Range", format!("bytes={from}-"))
+            .header("Accept-Encoding", "identity")
+            .call();
+        let answer = match answer {
+            // Nothing after `from`.
+            Err(ureq::Error::StatusCode(416)) if from > 0 => return self.download(item, source, 0),
+            Err(ureq::Error::StatusCode(403)) => {
+                return Err("Your account isn't allowed to download from this server".into());
+            }
+            answer => answer.map_err(describe)?,
+        };
+        let header = |name: &str| answer.headers().get(name).and_then(|v| v.to_str().ok());
+        let (from, size) = if answer.status().as_u16() == 206 {
+            // Such as "bytes 100-999/1000".
+            (from, header("Content-Range").and_then(|r| r.rsplit('/').next()?.parse().ok()))
+        } else {
+            (0, header("Content-Length").and_then(|l| l.parse().ok()))
+        };
+        Ok(Rest { size, from, body: answer.into_body() })
+    }
+
+    /// Whether these were watched, and how far.
+    pub fn watch_states(&self, ids: &[String]) -> Result<Vec<(String, UserData)>> {
+        let mut out = vec![];
+        for ids in ids.chunks(50) {
+            let list: ItemList = self.get("/Items", &[("userId", &self.user_id), ("ids", &ids.join(","))])?;
+            out.extend(list.items.into_iter().map(|i| (i.id, i.user_data)));
+        }
+        Ok(out)
+    }
+
+    /// Tells the server what was watched while it wasn't reachable.
+    pub fn set_watch_state(&self, id: &str, ticks: i64, played: bool, at: &str) -> Result<()> {
+        let body = json!({"PlaybackPositionTicks": ticks, "Played": played, "LastPlayedDate": at});
+        self.post(&format!("/UserItems/{id}/UserData"), &[("userId", &self.user_id)], &body).map(|_| ())
+    }
+
     pub fn absolute(&self, url: &str) -> String {
-        if url.starts_with("http://") || url.starts_with("https://") {
+        if let Some(file) = url.strip_prefix(LOCAL) {
+            file.to_owned()
+        } else if url.starts_with("http://") || url.starts_with("https://") {
             url.to_owned()
         } else {
             format!("{}/{}", self.base, url.trim_start_matches('/'))

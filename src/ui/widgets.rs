@@ -216,6 +216,13 @@ fn item_menu(ui: &mut Ui, cx: &mut Cx, item: &Item) {
     if menu_button(ui, icon::HEART, label).clicked() {
         cx.actions.push(Action::Favorite(item.id.clone(), !data.is_favorite));
     }
+    if cx.offline.state(&item.id).is_some() {
+        if menu_button(ui, icon::HARD_DRIVES, "Show on this PC").clicked() {
+            cx.actions.push(Action::ShowOffline);
+        }
+    } else if item.is_playable() && menu_button(ui, icon::DOWNLOAD_SIMPLE, "Download to this PC").clicked() {
+        cx.offline.add(std::slice::from_ref(item));
+    }
 }
 
 fn badges(ui: &Ui, item: &Item, art: Rect) {

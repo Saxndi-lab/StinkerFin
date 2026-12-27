@@ -200,11 +200,31 @@ fn fetch(client: &Client, key: &Key) -> Option<ColorImage> {
         }
         return Some(img);
     }
-    let bytes = client.get_bytes(&url).ok()?;
+    // Pictures of titles on this PC are there without a connection too.
+    let saved = crate::offline::image(&client.user_id, &key.0).and_then(|b| decode(&b));
+    if let Some(img) = &saved
+        && img.width() as f32 >= key.1 as f32 * 0.9
+    {
+        return saved.map(|img| shrink(img, key.1 as usize));
+    }
+    let Some(bytes) = client.get_bytes(&url).ok() else { return saved };
     let img = decode(&bytes)?;
     let _ = std::fs::create_dir_all(cache_dir());
     let _ = std::fs::write(&path, &bytes);
     Some(img)
+}
+
+/// Saved pictures can be a lot larger than they are shown.
+fn shrink(img: ColorImage, width: usize) -> ColorImage {
+    let [w, h] = img.resolution();
+    if w < width * 3 / 2 {
+        return img;
+    }
+    let pixels: Vec<u8> = img.pixels().iter().flat_map(|p| p.to_array()).collect();
+    let Some(full) = image::RgbaImage::from_raw(w as u32, h as u32, pixels) else { return img };
+    let height = (h * width / w).max(1);
+    let small = image::imageops::thumbnail(&full, width as u32, height as u32);
+    ColorImage::from_rgba_premultiplied([width, height], small.as_raw())
 }
 
 pub fn decode(bytes: &[u8]) -> Option<ColorImage> {

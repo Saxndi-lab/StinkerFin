@@ -56,6 +56,13 @@ pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str) {
                     );
                 });
             });
+            section(ui, "Downloads to this PC", |ui| {
+                let detail = "For new downloads. Leave empty for the app's own folder.";
+                setting(ui, "Folder for videos", detail, |ui| {
+                    let edit = egui::TextEdit::singleline(&mut cx.settings.download_folder);
+                    ui.add(edit.hint_text(r"Such as D:\Videos").desired_width(300.0).margin(egui::Margin::symmetric(12, 9)));
+                });
+            });
             section(ui, "Discord", |ui| discord(ui, cx));
             section(ui, "Seerr", |ui| seerr(ui, cx));
             section(ui, "Scores", |ui| {

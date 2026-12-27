@@ -11,7 +11,10 @@ use super::widgets::{
     primary_button, progress_bar, row, score_pills, text_block,
 };
 use super::{Action, Cx};
-use crate::api::{Client, ImageRef, Item, MediaSource, MediaStream, SubtitleChoice, TrackChoice};
+use crate::api::{
+    Client, ImageRef, Item, MediaSource, MediaStream, SubtitleChoice, TrackChoice, unreachable,
+};
+use crate::offline::{Offline, Stage};
 use crate::player::{format_bitrate, format_time};
 use crate::tasks::Load;
 use crate::web::{self, Scores};
@@ -33,8 +36,8 @@ pub struct Detail {
 }
 
 impl Detail {
-    pub fn new(ctx: &egui::Context, client: &Arc<Client>, item: Item) -> Self {
-        let (c, id) = (client.clone(), item.id.clone());
+    pub fn new(ctx: &egui::Context, offline: &Arc<Offline>, item: Item) -> Self {
+        let (c, id) = (offline.client.clone(), item.id.clone());
         let similar = Load::start(ctx, move || c.similar(&id));
         let mut page = Self {
             item,
@@ -50,13 +53,14 @@ impl Detail {
             choice: TrackChoice::default(),
             scores: Load::default(),
         };
-        page.refresh(ctx, client);
+        page.refresh(ctx, offline);
         page
     }
 
-    pub fn refresh(&mut self, ctx: &egui::Context, client: &Arc<Client>) {
-        let (c, id) = (client.clone(), self.item.id.clone());
-        self.full.reload(ctx, move || c.item(&id));
+    pub fn refresh(&mut self, ctx: &egui::Context, offline: &Arc<Offline>) {
+        let (o, id) = (offline.clone(), self.item.id.clone());
+        self.full.reload(ctx, move || o.client.item(&id).or_else(|e| o.item(&id).filter(|_| unreachable(&e)).ok_or(e)));
+        let client = &offline.client;
         match self.item.kind.as_str() {
             "Series" => {
                 let (c, id) = (client.clone(), self.item.id.clone());
@@ -99,7 +103,7 @@ impl Detail {
         }
         if let (None, Some(e)) = (&self.full.value, self.full.error.clone()) {
             if error_notice(ui, &e) {
-                self.refresh(ui.ctx(), cx.client);
+                self.refresh(ui.ctx(), cx.offline);
             }
             return;
         }
@@ -325,6 +329,41 @@ impl Detail {
             if icon_toggle(ui, icon::HEART, label, 44.0, data.is_favorite).clicked() {
                 cx.actions.push(Action::Favorite(item.id.clone(), !data.is_favorite));
             }
+            if item.kind == "Series" {
+                self.show_downloads(ui, cx);
+            } else if item.is_playable() {
+                let (label, on) = match cx.offline.state(&item.id) {
+                    None => ("Download to this PC", false),
+                    Some((Stage::Ready, _)) => ("On this PC", true),
+                    Some(_) => ("Downloading", true),
+                };
+                if icon_toggle(ui, icon::DOWNLOAD_SIMPLE, label, 44.0, on).clicked() {
+                    match on {
+                        true => cx.actions.push(Action::ShowOffline),
+                        false => cx.offline.add(std::slice::from_ref(item)),
+                    }
+                }
+            }
+        });
+    }
+
+    /// Which episodes to keep on this PC.
+    fn show_downloads(&self, ui: &mut Ui, cx: &mut Cx) {
+        let button = icon_toggle(ui, icon::DOWNLOAD_SIMPLE, "Download to this PC", 44.0, false);
+        egui::Popup::menu(&button).show(|ui| {
+            ui.set_min_width(220.0);
+            let season = self.seasons.value.iter().flatten().find(|s| Some(&s.id) == self.season.as_ref());
+            if let (Some(season), Some(episodes)) = (season, &self.episodes.value)
+                && ui.button(&season.name).clicked()
+            {
+                cx.offline.add(episodes);
+            }
+            if ui.button("Unwatched episodes").clicked() {
+                cx.actions.push(Action::DownloadShow(self.item.id.clone(), true));
+            }
+            if ui.button("All episodes").clicked() {
+                cx.actions.push(Action::DownloadShow(self.item.id.clone(), false));
+            }
         });
     }
 
@@ -474,7 +513,7 @@ fn episode_row(ui: &mut Ui, cx: &mut Cx, e: &Item, choice: &TrackChoice) {
             progress_bar(ui, still, p);
         }
         let x = still.max.x + 18.0;
-        let width = rect.max.x - x - 64.0;
+        let width = rect.max.x - x - 108.0;
         let title = match e.index_number {
             Some(n) => format!("{n}. {}", e.name),
             None => e.name.clone(),
@@ -495,7 +534,38 @@ fn episode_row(ui: &mut Ui, cx: &mut Cx, e: &Item, choice: &TrackChoice) {
         .on_hover_text(if played { "Mark as unwatched" } else { "Mark as watched" });
     let color = if played { theme::accent() } else { theme::line().lerp_to_gamma(theme::TEXT, toggle.hovered() as u8 as f32) };
     ui.painter().text(tick.center(), Align2::CENTER_CENTER, icon::CHECK_CIRCLE, icon_font(22.0, played), color);
-    if toggle.clicked() {
+    let state = cx.offline.state(&e.id);
+    let place = tick.translate(vec2(-44.0, 0.0));
+    let label = match &state {
+        None => "Download to this PC",
+        Some((Stage::Ready, _)) => "On this PC",
+        Some(_) => "Downloading",
+    };
+    let keep = ui
+        .interact(place, id.with("keep"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(label);
+    let color = match state {
+        Some(_) => theme::accent(),
+        None if keep.hovered() => theme::TEXT,
+        None => theme::MUTED,
+    };
+    match &state {
+        Some((stage, done)) if *stage != Stage::Ready => {
+            let text = format!("{:.0}%", (done * 100.0).floor());
+            ui.painter().text(place.center(), Align2::CENTER_CENTER, text, font(12.5, Weight::SemiBold), color);
+        }
+        _ => {
+            let glyph = icon_font(22.0, state.is_some());
+            ui.painter().text(place.center(), Align2::CENTER_CENTER, icon::DOWNLOAD_SIMPLE, glyph, color);
+        }
+    }
+    if keep.clicked() {
+        match state {
+            Some(_) => cx.actions.push(Action::ShowOffline),
+            None => cx.offline.add(std::slice::from_ref(e)),
+        }
+    } else if toggle.clicked() {
         cx.actions.push(Action::Played(e.id.clone(), !played));
     } else if response.clicked() {
         cx.actions.push(Action::Play(e.clone(), None, choice.clone()));

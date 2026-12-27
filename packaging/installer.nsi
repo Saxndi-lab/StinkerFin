@@ -149,6 +149,7 @@ Section "Uninstall"
   ; Settings, the saved sign-in and cached artwork.
   RMDir /r "$LOCALAPPDATA\${NAME}\images"
   RMDir /r "$LOCALAPPDATA\${NAME}\update"
+  RMDir /r "$LOCALAPPDATA\${NAME}\offline"
   Delete "$LOCALAPPDATA\${NAME}\config.json"
   Delete "$LOCALAPPDATA\${NAME}\config.json.tmp"
   RMDir "$LOCALAPPDATA\${NAME}"

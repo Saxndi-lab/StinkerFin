@@ -20,6 +20,7 @@ use crate::cast::{self, Device};
 use crate::config::Settings;
 use crate::discord::Presence;
 use crate::mpv::{Ended, Mpv, State, Track, VideoParams, exe_dir, hdr_is_on};
+use crate::offline::{Offline, Title};
 use crate::syncplay::{Playback, Wish};
 use crate::tasks::Load;
 use crate::ui::theme;
@@ -87,6 +88,8 @@ struct Prepared {
     session: String,
     url: String,
     transcoding: bool,
+    /// Played from the copy on this PC.
+    local: bool,
     start: f64,
     segments: Vec<Segment>,
 }
@@ -96,6 +99,8 @@ struct Current {
     source: MediaSource,
     session: String,
     transcoding: bool,
+    /// Played from the copy on this PC.
+    local: bool,
     start: f64,
     segments: Vec<Segment>,
     /// `State::loaded` that external subtitles were added for.
@@ -162,6 +167,7 @@ pub struct Together {
 pub struct Player {
     mpv: Mpv,
     client: Arc<Client>,
+    offline: Arc<Offline>,
     reporter: Reporter,
     settings: Settings,
     volume: f64,
@@ -224,6 +230,7 @@ pub struct Player {
 
 /// Sends playback reports in order from its own thread.
 struct Reporter {
+    offline: Arc<Offline>,
     tx: Sender<(&'static str, Value)>,
     thread: std::thread::JoinHandle<()>,
 }
@@ -241,19 +248,23 @@ impl Reported {
 }
 
 impl Reporter {
-    fn new(client: Arc<Client>) -> Self {
+    fn new(offline: Arc<Offline>) -> Self {
         let (tx, rx) = channel::<(&'static str, Value)>();
+        let known = offline.clone();
         let thread = std::thread::spawn(move || {
             while let Ok((event, body)) = rx.recv() {
-                if let Err(e) = client.report(event, &body) {
-                    eprintln!("playback report{event}: {e}");
+                match offline.client.report(event, &body) {
+                    Ok(()) => offline.sent(&body),
+                    Err(e) => eprintln!("playback report{event}: {e}"),
                 }
             }
         });
-        Self { tx, thread }
+        Self { offline: known, tx, thread }
     }
 
     fn send(&self, event: &'static str, body: Value) {
+        // Before the server, which may not be there.
+        self.offline.note(event, &body);
         let _ = self.tx.send((event, body));
     }
 
@@ -278,7 +289,13 @@ struct OpenRequest {
     choice: TrackChoice,
 }
 
-fn prepare(client: &Client, mut req: OpenRequest) -> Result<Prepared, String> {
+fn prepare(offline: &Offline, mut req: OpenRequest) -> Result<Prepared, String> {
+    let client = &offline.client;
+    if !req.force_transcode
+        && let Some(title) = offline.ready(&req.item.id)
+    {
+        return Ok(prepare_local(offline, title, req));
+    }
     // Lists carry partial items. Playback needs trickplay data and fresh progress.
     let item = client.item(&req.item.id)?;
     let start = req.start.unwrap_or_else(|| item.resume_secs());
@@ -322,7 +339,36 @@ fn prepare(client: &Client, mut req: OpenRequest) -> Result<Prepared, String> {
     };
     let queue = req.queue.unwrap_or_else(|| client.queue_from(&item));
     let segments = client.segments(&item.id);
-    Ok(Prepared { queue, item, source, session, url, transcoding, start, segments })
+    Ok(Prepared { queue, item, source, session, url, transcoding, local: false, start, segments })
+}
+
+/// The same for a title on this PC, for which the server doesn't have to be there.
+fn prepare_local(offline: &Offline, title: Title, req: OpenRequest) -> Prepared {
+    // The server knows what was watched on other devices.
+    let now = if offline.is_online() && !offline.has_unsent() { offline.client.item(&title.item.id).ok() } else { None };
+    let known = now.is_some();
+    let item = now.unwrap_or(title.item);
+    let mut source = title.source;
+    let streams = &source.media_streams;
+    let audio = req.audio.or_else(|| req.choice.audio_index(streams));
+    let subtitle = req.subtitle.or_else(|| req.choice.subtitle_index(streams));
+    source.default_audio_stream_index = audio.or(source.default_audio_stream_index);
+    source.default_subtitle_stream_index = subtitle.or(source.default_subtitle_stream_index);
+    let queue = req.queue.unwrap_or_else(|| match known {
+        true => offline.client.queue_from(&item),
+        false => offline.queue_from(&item),
+    });
+    Prepared {
+        start: req.start.unwrap_or_else(|| item.resume_secs()),
+        url: title.file.to_string_lossy().into_owned(),
+        segments: title.segments,
+        session: String::new(),
+        transcoding: false,
+        local: true,
+        queue,
+        item,
+        source,
+    }
 }
 
 fn mpv_options(settings: &Settings) -> Vec<(&'static str, String)> {
@@ -389,12 +435,13 @@ impl Player {
     pub fn open(
         ctx: &egui::Context,
         window: i64,
-        client: Arc<Client>,
+        offline: Arc<Offline>,
         settings: Settings,
         item: Item,
         start: Option<f64>,
         choice: TrackChoice,
     ) -> Result<Self, String> {
+        let client = offline.client.clone();
         let mpv = Mpv::new(window, &mpv_options(&settings), ctx)?;
         // Added as one list entry, because the header itself contains commas.
         let auth = format!("Authorization: {}", client.auth_header());
@@ -404,8 +451,9 @@ impl Player {
 
         let mut player = Self {
             mpv,
-            reporter: Reporter::new(client.clone()),
+            reporter: Reporter::new(offline.clone()),
             client,
+            offline,
             settings,
             volume,
             muted: false,
@@ -467,19 +515,13 @@ impl Player {
     }
 
     fn request(&mut self, ctx: &egui::Context, req: OpenRequest) {
-        let client = self.client.clone();
-        self.preparing = Load::start(ctx, move || prepare(&client, req));
+        let offline = self.offline.clone();
+        self.preparing = Load::start(ctx, move || prepare(&offline, req));
     }
 
     fn begin(&mut self, p: Prepared) {
         let source_id = p.source.id.clone().unwrap_or_else(|| p.item.id.clone());
-        // The smallest thumbnails that still look sharp.
-        let trickplay = p.item.trickplay.get(&source_id).and_then(|by_width| {
-            let mut sizes: Vec<_> =
-                by_width.values().filter(|t| t.interval > 0 && t.tile_width > 0 && t.tile_height > 0).collect();
-            sizes.sort_by_key(|t| t.width);
-            sizes.iter().find(|t| t.width >= 300).or(sizes.last()).map(|t| (t.width, (*t).clone()))
-        });
+        let trickplay = p.item.preview(&source_id).map(|(width, t)| (width, t.clone()));
 
         let (aid, sid) = if p.transcoding { ("auto".into(), "no".into()) } else { default_tracks(&p.source) };
         self.set_paused(self.group.is_some());
@@ -499,6 +541,7 @@ impl Player {
             source: p.source,
             session: p.session,
             transcoding: p.transcoding,
+            local: p.local,
             start: p.start,
             segments: p.segments,
             trickplay,
@@ -1726,9 +1769,9 @@ impl Player {
         let url = self.client.trickplay_url(&cur.item.id, *width, sheet, cur.source.id.as_deref().unwrap_or(""));
         let load = self.sheets.entry(sheet).or_default();
         if load.is_idle() {
-            let client = self.client.clone();
+            let (client, saved) = (self.client.clone(), self.offline.sheet(&cur.item.id, *width, sheet));
             load.reload(ctx, move || {
-                let bytes = client.get_bytes(&url)?;
+                let bytes = saved.map_or_else(|| client.get_bytes(&url), Ok)?;
                 Ok(image::load_from_memory(&bytes).map_err(|e| e.to_string())?.into_rgba8())
             });
         }
@@ -1799,6 +1842,15 @@ impl Player {
                     action: MenuAction::Set("speed", v.to_string()),
                 })
                 .collect(),
+            // The best there is, so there is nothing to choose.
+            Menu::Quality if cur.local => {
+                let label = match cur.source.bitrate {
+                    Some(file) if file > 0 => format!("Copy on this PC ({})", format_bitrate(file)),
+                    _ => "Copy on this PC".into(),
+                };
+                let copy = MenuRow { label, detail: String::new(), selected: true, action: MenuAction::Nothing };
+                std::iter::once(copy).chain(self.rtx_rows(s)).collect()
+            }
             Menu::Quality => QUALITIES
                 .iter()
                 .map(|&(rate, name)| MenuRow {
@@ -2136,7 +2188,12 @@ impl Player {
         };
         let audio: Value = serde_json::from_str(&s.audio_out).unwrap_or_default();
         let lines = [
-            ("Playback", if cur.transcoding { "Converted by the server" } else { "Original file" }.to_owned()),
+            ("Playback", match (cur.local, cur.transcoding) {
+                (true, _) => "Copy on this PC",
+                (_, true) => "Converted by the server",
+                _ => "Original file",
+            }
+            .to_owned()),
             ("Container", cur.source.container.clone().unwrap_or_default()),
             ("Video", s.video_codec.clone()),
             ("Decoder", decoder),
