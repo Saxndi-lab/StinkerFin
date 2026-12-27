@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -251,10 +252,10 @@ impl Offline {
     pub fn open(ctx: &egui::Context, client: Arc<Client>, folder: &str) -> Arc<Self> {
         let user = if safe_id(&client.user_id) { client.user_id.as_str() } else { "user" };
         let dir = root().join(user);
-        let mut entries: Vec<Entry> = std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
+        let folders: Vec<_> = std::fs::read_dir(&dir).into_iter().flatten().flatten().collect();
+        // Side by side, because the app doesn't show anything before.
+        let mut entries: Vec<Entry> = folders
+            .into_par_iter()
             .filter_map(|f| {
                 let title: Title = load_json(&f.path().join("title.json"))?;
                 let named = safe_id(&title.item.id) && f.file_name().to_str() == Some(&title.item.id);

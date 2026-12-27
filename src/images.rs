@@ -12,7 +12,10 @@ use egui::{ColorImage, TextureHandle, TextureOptions};
 
 use crate::api::{Client, ImageRef};
 
-const THREADS: usize = 4;
+/// Mostly they wait for the server.
+const THREADS: usize = 8;
+/// How much goes to the graphics card in one frame, so that scrolling stays smooth.
+const UPLOAD: usize = 16 * 1024 * 1024;
 const TEXTURE_BUDGET: usize = 384 * 1024 * 1024;
 const DISK_BUDGET: u64 = 512 * 1024 * 1024;
 
@@ -59,7 +62,9 @@ impl Images {
     pub fn begin_frame(&mut self, ctx: &egui::Context) {
         self.frame += 1;
         let now = ctx.input(|i| i.time);
+        let mut uploaded = 0;
         while let Ok((key, image)) = self.results.try_recv() {
+            uploaded += image.as_ref().map_or(0, |i| i.pixels().len() * 4);
             let slot = match image {
                 Some(image) => Slot::Ready {
                     texture: ctx.load_texture("art", image, TextureOptions::LINEAR),
@@ -68,6 +73,10 @@ impl Images {
                 None => Slot::Failed { at: now },
             };
             self.entries.insert(key, Entry { slot, last_used: self.frame });
+            if uploaded >= UPLOAD {
+                ctx.request_repaint();
+                break;
+            }
         }
 
         // Forget queued images that scrolled away before they were fetched.
@@ -148,6 +157,12 @@ impl Images {
         None
     }
 
+    /// Gives back the memory of everything that isn't on screen. It comes back from the disk.
+    pub fn rest(&mut self) {
+        let frame = self.frame;
+        self.entries.retain(|_, e| e.last_used + 2 >= frame);
+    }
+
     pub fn clear(&mut self) {
         self.queue.0.lock().unwrap().jobs.clear();
         self.entries.clear();
@@ -194,8 +209,11 @@ fn fetch(client: &Client, key: &Key) -> Option<ColorImage> {
     let path = cache_dir().join(format!("{:016x}", h.finish()));
 
     if let Some(img) = std::fs::read(&path).ok().and_then(|b| decode(&b)) {
-        // Marks the file as recently used for `trim_disk_cache`.
-        if let Ok(f) = std::fs::File::options().append(true).open(&path) {
+        // Marks the file as recently used for `trim_disk_cache`. Once a day is enough.
+        let old = |at: SystemTime| at.elapsed().is_ok_and(|age| age > Duration::from_secs(24 * 3600));
+        if std::fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(old)
+            && let Ok(f) = std::fs::File::options().append(true).open(&path)
+        {
             let _ = f.set_modified(SystemTime::now());
         }
         return Some(img);
@@ -228,9 +246,13 @@ fn shrink(img: ColorImage, width: usize) -> ColorImage {
 }
 
 pub fn decode(bytes: &[u8]) -> Option<ColorImage> {
-    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let img = image::load_from_memory(bytes).ok()?;
     let size = [img.width() as usize, img.height() as usize];
-    Some(ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
+    Some(match img {
+        // Photos and most artwork, without a detour through transparency.
+        image::DynamicImage::ImageRgb8(img) => ColorImage::from_rgb(size, img.as_raw()),
+        img => ColorImage::from_rgba_unmultiplied(size, img.into_rgba8().as_raw()),
+    })
 }
 
 fn trim_disk_cache() {

@@ -200,7 +200,7 @@ impl App {
         let discord = Discord::new(move || repaint.request_repaint());
         discord.configure(config.settings.discord, &config.settings.discord_app_id);
         let mut app = Self {
-            screen: Screen::Login(Box::new(Login::new(ctx, &config.device_id))),
+            screen: Screen::Login(Box::new(Login::new(&config.device_id))),
             config,
             images: Images::new(ctx),
             player: None,
@@ -244,7 +244,7 @@ impl App {
         }
     }
 
-    fn sign_out(&mut self, ctx: &egui::Context, tell_server: bool) {
+    fn sign_out(&mut self, tell_server: bool) {
         if let Screen::Main(main) = &self.screen {
             main.offline.close();
             if tell_server {
@@ -260,7 +260,7 @@ impl App {
         self.seerr = Load::default();
         self.config.save();
         self.images.clear();
-        self.screen = Screen::Login(Box::new(Login::new(ctx, &self.config.device_id)));
+        self.screen = Screen::Login(Box::new(Login::new(&self.config.device_id)));
     }
 
     fn play(&mut self, ctx: &egui::Context, item: Item, start: Option<f64>, choice: TrackChoice) {
@@ -279,6 +279,8 @@ impl App {
         match Player::open(ctx, self.window, offline, self.config.settings.clone(), item, start, choice) {
             Ok(p) => {
                 ctx.memory_mut(|m| m.stop_text_input());
+                // The video has more use for the graphics card's memory.
+                self.images.rest();
                 self.player = Some(p);
             }
             Err(e) => self.show_toast(ctx, e),
@@ -368,7 +370,7 @@ impl App {
             }
             Action::ConnectSeerr => self.connect_seerr(ctx),
             Action::ForgetSeerr => self.seerr = Load::default(),
-            Action::SignOut => self.sign_out(ctx, true),
+            Action::SignOut => self.sign_out(true),
         }
     }
 
@@ -386,8 +388,8 @@ impl App {
                 let views = main.views().to_vec();
                 main.home.load_latest(&ctx, &main.client, &views);
             } else if main.views.error.as_deref().is_some_and(|e| e.contains("rejected the sign-in")) {
-                self.sign_out(&ctx, false);
-                let login = Login::new(&ctx, &self.config.device_id);
+                self.sign_out(false);
+                let login = Login::new(&self.config.device_id);
                 self.screen = Screen::Login(Box::new(login.with_error("Your sign-in expired. Sign in again.".into())));
                 return;
             }

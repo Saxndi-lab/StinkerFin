@@ -217,6 +217,8 @@ pub struct Player {
     /// The filters for NVIDIA cards that are in use, and since when the picture has had its size.
     rtx: String,
     rtx_since: Instant,
+    /// Whether NVIDIA's libraries hold memory of the graphics card for this video.
+    rtx_holds: bool,
     rtx_size: (Vec2, Instant),
     window: i64,
     hdr_seen: Cell<(bool, Option<Instant>)>,
@@ -245,6 +247,8 @@ pub struct Player {
     /// Pixel buffers mpv may still be reading.
     thumbs: VecDeque<Arc<Vec<u8>>>,
     shown_thumb: Option<(u32, i32, i32)>,
+    /// The last preview by its number and width, for when only the pointer moved.
+    thumb: Option<(u32, u32, Arc<Vec<u8>>)>,
     subtitles_raised: bool,
 }
 
@@ -318,8 +322,34 @@ fn prepare(offline: &Offline, mut req: OpenRequest) -> Result<Prepared, String> 
     {
         return Ok(prepare_local(offline, title, req));
     }
-    // Lists carry partial items. Playback needs trickplay data and fresh progress.
-    let item = client.item(&req.item.id)?;
+    // What can be asked at the same time is, because the video waits for all of it.
+    std::thread::scope(|s| {
+        let id = req.item.id.clone();
+        let segments = s.spawn(move || client.segments(&id));
+        // Lists carry partial items. Playback needs trickplay data and fresh progress.
+        let item = client.item(&req.item.id)?;
+        let queue = req.queue.take();
+        let (queue, stream) = std::thread::scope(|s| {
+            let queue = s.spawn(|| queue.unwrap_or_else(|| client.queue_from(&item)));
+            let stream = choose(client, &item, req);
+            (queue.join().unwrap_or_default(), stream)
+        });
+        let Stream { source, session, url, transcoding, start } = stream?;
+        let segments = segments.join().unwrap_or_default();
+        Ok(Prepared { queue, item, source, session, url, transcoding, local: false, start, segments })
+    })
+}
+
+/// Which file of an item to play, and how.
+struct Stream {
+    source: MediaSource,
+    session: String,
+    url: String,
+    transcoding: bool,
+    start: f64,
+}
+
+fn choose(client: &Client, item: &Item, mut req: OpenRequest) -> Result<Stream, String> {
     let start = req.start.unwrap_or_else(|| item.resume_secs());
     if !req.choice.is_empty() {
         let wanted = req.source.as_ref();
@@ -355,13 +385,11 @@ fn prepare(offline: &Offline, mut req: OpenRequest) -> Result<Prepared, String> 
     let session = info.play_session_id.unwrap_or_default();
     let direct = !req.force_transcode && (source.supports_direct_play || source.supports_direct_stream);
     let (url, transcoding) = match (&source.transcoding_url, direct) {
-        (_, true) => (client.direct_url(&item, &source, &session), false),
+        (_, true) => (client.direct_url(item, &source, &session), false),
         (Some(url), false) => (client.absolute(url), true),
         (None, false) => return Err("The server can't stream this item".into()),
     };
-    let queue = req.queue.unwrap_or_else(|| client.queue_from(&item));
-    let segments = client.segments(&item.id);
-    Ok(Prepared { queue, item, source, session, url, transcoding, local: false, start, segments })
+    Ok(Stream { source, session, url, transcoding, start })
 }
 
 /// The same for a title on this PC, for which the server doesn't have to be there.
@@ -497,6 +525,7 @@ impl Player {
             adding: Load::default(),
             rtx: String::new(),
             rtx_since: Instant::now(),
+            rtx_holds: false,
             rtx_size: (Vec2::ZERO, Instant::now()),
             window,
             hdr_seen: Cell::default(),
@@ -524,6 +553,7 @@ impl Player {
             sheets: HashMap::new(),
             thumbs: VecDeque::new(),
             shown_thumb: None,
+            thumb: None,
             subtitles_raised: false,
         };
         player.request(ctx, OpenRequest {
@@ -552,13 +582,22 @@ impl Player {
         let (aid, sid) = if p.transcoding { ("auto".into(), "no".into()) } else { default_tracks(&p.source) };
         self.set_paused(self.group.is_some());
         let loaded_before = self.mpv.state().loaded;
-        self.mpv.load(&p.url, &[("start", &format!("{:.3}", p.start)), ("aid", &aid), ("sid", &sid)]);
+        // A file on this PC needs no cache, except if its folder is on a network, which mpv sees.
+        let (cache, ahead) = if p.local { ("auto", "10") } else { ("yes", "60") };
+        self.mpv.load(&p.url, &[
+            ("start", &format!("{:.3}", p.start)),
+            ("aid", &aid),
+            ("sid", &sid),
+            ("cache", cache),
+            ("demuxer-readahead-secs", ahead),
+        ]);
 
         // What was found belongs to the item before.
         self.found = Load::default();
         self.adding = Load::default();
         self.queue = p.queue;
         self.sheets.clear();
+        self.thumb = None;
         self.pending_seek = None;
         self.menu = None;
         self.current = Some(Current {
@@ -1772,10 +1811,12 @@ impl Player {
         let per_sheet = tp.tile_width * tp.tile_height;
         let sheet = index / per_sheet;
         let url = self.client.trickplay_url(&cur.item.id, *width, sheet, cur.source.id.as_deref().unwrap_or(""));
+        // Each takes about 20 MB, and a long film has dozens.
+        self.sheets.retain(|n, _| n.abs_diff(sheet) <= 1);
         let load = self.sheets.entry(sheet).or_default();
         if load.is_idle() {
             let (client, saved) = (self.client.clone(), self.offline.sheet(&cur.item.id, *width, sheet));
-            load.reload(ctx, move || {
+            load.look_up(ctx, move || {
                 let bytes = saved.map_or_else(|| client.get_bytes(&url), Ok)?;
                 Ok(image::load_from_memory(&bytes).map_err(|e| e.to_string())?.into_rgba8())
             });
@@ -1795,13 +1836,19 @@ impl Player {
         if cx + tp.width > img.width() || cy + tp.height > img.height() {
             return;
         }
-        let crop = image::imageops::crop_imm(img, cx, cy, tp.width, tp.height).to_image();
-        let mut pixels =
-            image::imageops::resize(&crop, out_w, out_h, image::imageops::FilterType::Triangle).into_raw();
-        for px in pixels.as_chunks_mut::<4>().0 {
-            px.swap(0, 2); // mpv wants BGRA
-        }
-        let pixels = Arc::new(pixels);
+        let pixels = match &self.thumb {
+            Some((n, width, pixels)) if (*n, *width) == (index, out_w) => pixels.clone(),
+            _ => {
+                let crop = image::imageops::crop_imm(img, cx, cy, tp.width, tp.height).to_image();
+                let mut pixels =
+                    image::imageops::resize(&crop, out_w, out_h, image::imageops::FilterType::Triangle).into_raw();
+                for px in pixels.as_chunks_mut::<4>().0 {
+                    px.swap(0, 2); // mpv wants BGRA
+                }
+                Arc::new(pixels)
+            }
+        };
+        self.thumb = Some((index, out_w, pixels.clone()));
         self.mpv.command(&[
             "overlay-add",
             "2",

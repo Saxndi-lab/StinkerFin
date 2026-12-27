@@ -40,9 +40,9 @@ impl Person {
 
     pub fn refresh(&mut self, ctx: &egui::Context, client: &Arc<Client>) {
         let (c, id) = (client.clone(), self.item.id.clone());
-        self.full.reload(ctx, move || c.item(&id));
+        self.full.look_up(ctx, move || c.item(&id));
         let (c, id) = (client.clone(), self.item.id.clone());
-        self.titles.reload(ctx, move || c.titles_with(&id));
+        self.titles.look_up(ctx, move || c.titles_with(&id));
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {

@@ -41,6 +41,14 @@ fn main() {
         // Some Vulkan drivers take over the whole window, which would cover mpv's.
         setup.instance_descriptor.backends = Backends::from_env().unwrap_or(Backends::DX12);
     }
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
+        let usual = setup.device_descriptor.clone();
+        // The usual way sets aside hundreds of megabytes, which games need and this doesn't.
+        setup.device_descriptor = std::sync::Arc::new(move |adapter| eframe::wgpu::DeviceDescriptor {
+            memory_hints: eframe::wgpu::MemoryHints::MemoryUsage,
+            ..usual(adapter)
+        });
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)

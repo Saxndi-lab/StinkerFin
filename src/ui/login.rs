@@ -42,11 +42,11 @@ pub struct Login {
 }
 
 impl Login {
-    pub fn new(ctx: &egui::Context, device_id: &str) -> Self {
+    pub fn new(device_id: &str) -> Self {
         Self {
             device_id: device_id.to_owned(),
             address: String::new(),
-            discovered: Load::start(ctx, || Ok(discover())),
+            discovered: Load::default(),
             probe: Load::default(),
             server: None,
             user: String::new(),
@@ -77,6 +77,9 @@ impl Login {
 
     /// Draws the page and returns the session once signed in.
     pub fn ui(&mut self, ui: &mut Ui) -> Option<Session> {
+        if self.discovered.is_idle() {
+            self.discovered.reload(ui.ctx(), || Ok(discover()));
+        }
         self.discovered.poll();
         if self.probe.poll() {
             self.error = self.probe.error.take();

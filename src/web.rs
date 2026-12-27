@@ -3,7 +3,8 @@
 //! These requests never carry anything about the user or their server. Like the
 //! Jellyfin client, every call blocks and belongs on a worker thread.
 
-use std::io::{BufRead, BufReader, Read};
+use std::cmp::Ordering;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
@@ -65,7 +66,7 @@ pub fn scores(imdb_id: &str, omdb_key: &str) -> Scores {
         }
     }
     if found.imdb.is_none() {
-        found.imdb = imdb_file().and_then(|f| imdb_score(BufReader::new(std::fs::File::open(f).ok()?), imdb_id));
+        found.imdb = imdb_file().and_then(|f| imdb_score(std::fs::File::open(f).ok()?, imdb_id));
     }
     found
 }
@@ -118,31 +119,71 @@ fn imdb_file() -> Option<PathBuf> {
     static LAST_FAILURE: Mutex<Option<Instant>> = Mutex::new(None);
     let mut failed = LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner());
 
-    let path = data_dir().join("imdb-scores.tsv.gz");
+    let path = data_dir().join("imdb-scores.bin");
     let age = |p: &Path| SystemTime::now().duration_since(p.metadata().ok()?.modified().ok()?).ok();
     let fresh = age(&path).is_some_and(|a| a < IMDB_MAX_AGE);
     if !fresh && failed.is_none_or(|t| t.elapsed() > RETRY_AFTER) {
         let tmp = path.with_extension("tmp");
         let saved = get(IMDB_SCORES, 180).is_ok_and(|bytes| {
+            let scores = pack_scores(&bytes);
             // Anything else would be an error page.
-            bytes.starts_with(&[0x1f, 0x8b])
-                && std::fs::write(&tmp, bytes).is_ok()
-                && std::fs::rename(&tmp, &path).is_ok()
+            !scores.is_empty() && std::fs::write(&tmp, scores).is_ok() && std::fs::rename(&tmp, &path).is_ok()
         });
+        if saved {
+            // What versions before 0.4.1 kept.
+            let _ = std::fs::remove_file(path.with_extension("tsv.gz"));
+        }
         *failed = (!saved).then(Instant::now);
     }
     // An old copy is better than none.
     path.is_file().then_some(path)
 }
 
-fn imdb_score(file: impl BufRead, id: &str) -> Option<f64> {
-    let mut lines = BufReader::with_capacity(256 * 1024, flate2::bufread::GzDecoder::new(file));
+/// The number of a title and ten times its score.
+const RECORD: usize = 5;
+
+/// Turns IMDb's file into records in the order of their numbers. Going through the
+/// original takes a fifth of a second for each title.
+fn pack_scores(gz: &[u8]) -> Vec<u8> {
+    let mut all: Vec<(u32, u8)> = vec![];
+    let mut lines = BufReader::with_capacity(256 * 1024, flate2::read::GzDecoder::new(gz));
     let mut line = String::new();
-    while lines.read_line(&mut line).ok()? > 0 {
-        if let Some(rest) = line.strip_prefix(id).and_then(|r| r.strip_prefix('\t')) {
-            return rest.split('\t').next()?.trim().parse().ok();
+    loop {
+        match lines.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => return vec![],
+        }
+        let mut parts = line.split('\t');
+        let id = parts.next().and_then(imdb_number);
+        let score = parts.next().and_then(|s| s.parse::<f64>().ok());
+        if let (Some(id), Some(score)) = (id, score) {
+            all.push((id, (score * 10.0).round() as u8));
         }
         line.clear();
+    }
+    all.sort_unstable();
+    all.iter().flat_map(|(id, score)| id.to_be_bytes().into_iter().chain([*score])).collect()
+}
+
+fn imdb_number(id: &str) -> Option<u32> {
+    id.strip_prefix("tt")?.parse().ok()
+}
+
+fn imdb_score(mut file: impl Read + Seek, id: &str) -> Option<f64> {
+    let id = imdb_number(id)?;
+    let (mut low, mut high) = (0, file.seek(SeekFrom::End(0)).ok()? / RECORD as u64);
+    while low < high {
+        let middle = (low + high) / 2;
+        let mut record = [0; RECORD];
+        file.seek(SeekFrom::Start(middle * RECORD as u64)).ok()?;
+        file.read_exact(&mut record).ok()?;
+        let [a, b, c, d, score] = record;
+        match u32::from_be_bytes([a, b, c, d]).cmp(&id) {
+            Ordering::Less => low = middle + 1,
+            Ordering::Greater => high = middle,
+            Ordering::Equal => return Some(score as f64 / 10.0),
+        }
     }
     None
 }
@@ -223,9 +264,10 @@ mod tests {
     fn imdb_scores_match_the_whole_number() {
         let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
         gz.write_all(b"tconst\taverageRating\tnumVotes\ntt00012\t5.7\t2174\ntt0001\t8.4\t99\n").unwrap();
-        let file = gz.finish().unwrap();
-        assert_eq!(imdb_score(&file[..], "tt0001"), Some(8.4));
-        assert_eq!(imdb_score(&file[..], "tt9"), None);
+        let file = pack_scores(&gz.finish().unwrap());
+        let score = |id| imdb_score(std::io::Cursor::new(&file), id);
+        assert_eq!((score("tt0001"), score("tt00012"), score("tt9")), (Some(8.4), Some(5.7), None));
+        assert!(pack_scores(b"<html>").is_empty());
         assert!(is_imdb_title("tt0109830"));
         assert!(!is_imdb_title("tt1&x=2") && !is_imdb_title("nm0000158") && !is_imdb_title(""));
     }

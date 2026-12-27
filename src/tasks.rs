@@ -3,6 +3,8 @@
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 
+const WORKERS: usize = 8;
+
 type Job = Box<dyn FnOnce() + Send>;
 
 fn pool() -> &'static Sender<Job> {
@@ -10,7 +12,7 @@ fn pool() -> &'static Sender<Job> {
     POOL.get_or_init(|| {
         let (tx, rx) = channel::<Job>();
         let rx = Arc::new(Mutex::new(rx));
-        for i in 0..8 {
+        for i in 0..WORKERS {
             let rx = rx.clone();
             std::thread::Builder::new()
                 .name(format!("worker-{i}"))
@@ -38,13 +40,15 @@ pub fn spawn(job: impl FnOnce() + Send + 'static) {
 /// the new one arrives, so pages never flash empty.
 pub struct Load<T> {
     pending: Option<Receiver<Result<T, String>>>,
+    /// Lets work that only matters to this value know that it is still wanted.
+    _wanted: Option<Arc<()>>,
     pub value: Option<T>,
     pub error: Option<String>,
 }
 
 impl<T> Default for Load<T> {
     fn default() -> Self {
-        Self { pending: None, value: None, error: None }
+        Self { pending: None, _wanted: None, value: None, error: None }
     }
 }
 
@@ -63,6 +67,15 @@ impl<T: Send + 'static> Load<T> {
             let _ = tx.send(f());
             ctx.request_repaint();
         });
+    }
+
+    /// Like `reload`, for something that is only looked up. If this is dropped or reloaded
+    /// while it still waits for its turn, it is left out, so that others get theirs sooner.
+    pub fn look_up(&mut self, ctx: &egui::Context, f: impl FnOnce() -> Result<T, String> + Send + 'static) {
+        let wanted = Arc::new(());
+        let still = Arc::downgrade(&wanted);
+        self._wanted = Some(wanted);
+        self.reload(ctx, move || if still.strong_count() > 0 { f() } else { Err("Not wanted anymore".into()) });
     }
 
     /// Picks up a finished result. Returns true when something just arrived.
@@ -90,5 +103,38 @@ impl<T: Send + 'static> Load<T> {
 
     pub fn is_idle(&self) -> bool {
         self.pending.is_none() && self.value.is_none() && self.error.is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    #[test]
+    fn what_nobody_waits_for_is_left_out() {
+        static RUNS: AtomicU32 = AtomicU32::new(0);
+        let ctx = egui::Context::default();
+        let count = || Ok(RUNS.fetch_add(1, Ordering::Relaxed));
+        // Keeps every worker busy, so the rest has to wait.
+        let gate = Arc::new(Barrier::new(WORKERS + 1));
+        for _ in 0..WORKERS {
+            let gate = gate.clone();
+            spawn(move || drop(gate.wait()));
+        }
+        let mut dropped = Load::default();
+        dropped.look_up(&ctx, count);
+        drop(dropped);
+        let mut again = Load::default();
+        again.look_up(&ctx, count);
+        again.look_up(&ctx, count);
+        gate.wait();
+        while !again.poll() {
+            std::thread::yield_now();
+        }
+        assert_eq!((again.value, again.error), (Some(0), None));
+        assert_eq!(RUNS.load(Ordering::Relaxed), 1);
     }
 }

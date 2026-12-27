@@ -115,6 +115,11 @@ impl Player {
 
     /// Keeps the filters for NVIDIA cards in line with the video and the window.
     pub(super) fn enhance(&mut self, s: &State, size: Vec2) {
+        // Once mpv had the time to let go of them.
+        if self.rtx_holds && !self.rtx.contains("vapoursynth") && self.rtx_since.elapsed() > Duration::from_secs(2) {
+            self.rtx_holds = false;
+            rtx::release();
+        }
         let c = &self.settings;
         let wanted = c.rtx_upscaling != Level::Off || c.rtx_frames > 1 || c.rtx_hdr;
         if !(wanted || !self.rtx.is_empty()) || !cfg!(windows) || !s.started {
@@ -130,6 +135,7 @@ impl Player {
         let filter = filters(&self.settings, &s.video, size, self.able(&rtx::status()));
         if filter != self.rtx {
             self.mpv.command(&["vf", "set", &filter]);
+            self.rtx_holds |= filter.contains("vapoursynth");
             self.rtx = filter;
             self.rtx_since = Instant::now();
         }

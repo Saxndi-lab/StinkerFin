@@ -22,6 +22,9 @@ pub const POSTER: &str = "tmdb-poster";
 pub const WIDE: &str = "tmdb-wide";
 const ITEM_FIELDS: &str = "PrimaryImageAspectRatio,Overview,Genres,ChildCount";
 
+/// Saves the server from counting everything that matches, for lists where nobody asks.
+const NO_COUNT: (&str, &str) = ("enableTotalRecordCount", "false");
+
 pub type Result<T> = std::result::Result<T, String>;
 
 pub fn ticks_to_secs(ticks: i64) -> f64 {
@@ -584,11 +587,9 @@ impl Client {
             .call()
             .map_err(describe)?;
         // Large libraries exceed ureq's default 10 MB body limit.
-        resp.body_mut()
-            .with_config()
-            .limit(256 * 1024 * 1024)
-            .read_json()
-            .map_err(|e| format!("Unexpected answer from the server: {e}"))
+        let json = resp.body_mut().with_config().limit(256 * 1024 * 1024).read_to_vec().map_err(describe)?;
+        // A lot faster than parsing while it arrives.
+        serde_json::from_slice(&json).map_err(|e| format!("Unexpected answer from the server: {e}"))
     }
 
     pub fn post(&self, path: &str, query: &[(&str, &str)], body: &Value) -> Result<ureq::Body> {
@@ -697,6 +698,7 @@ impl Client {
             ("sortBy", "DatePlayed"),
             ("limit", "40"),
             ("fields", "Genres"),
+            NO_COUNT,
         ];
         Ok(self.get::<ItemList>("/Items", &query)?.items)
     }
@@ -711,9 +713,14 @@ impl Client {
             ("sortBy", sort),
             ("limit", limit),
             ("fields", ITEM_FIELDS),
+            NO_COUNT,
         ];
         query.extend(more);
         Ok(self.get::<ItemList>("/Items", &query)?.items)
+    }
+
+    fn of_genre(&self, genre: &str) -> Result<Vec<Item>> {
+        self.unwatched("Random", "20", &[("genres", genre)])
     }
 
     /// Unwatched movies and shows, the best fit for this user first.
@@ -744,10 +751,21 @@ impl Client {
             items.retain(|i| !known(i) && !used.iter().flat_map(|u| &u.1).any(|u| u.id == i.id));
             items
         };
+        let liked = favorite_genres(&watched);
+        // Side by side, because each waits for the server. The first few are usually enough.
+        let (mut similar, by_genre, best) = std::thread::scope(|s| {
+            // One title that has gone missing shouldn't cost the whole page.
+            let similar: Vec<_> =
+                seeds.iter().take(3).map(|(id, _)| s.spawn(|| self.similar(id).unwrap_or_default())).collect();
+            let by_genre = s.spawn(|| liked.iter().take(2).map(|g| self.of_genre(g)).collect::<Result<Vec<_>>>());
+            let best = self.unwatched("CommunityRating", "20", &[("minCommunityRating", "6")]);
+            let similar: Vec<_> = similar.into_iter().map(|t| t.join().unwrap_or_default()).collect();
+            (similar.into_iter(), by_genre.join().unwrap_or(Ok(vec![])), best)
+        });
         let mut because = vec![];
         for (id, name) in &seeds {
-            // One title that has gone missing shouldn't cost the whole page.
-            let similar = fresh(self.similar(id).unwrap_or_default(), &because);
+            let found = similar.next().unwrap_or_else(|| self.similar(id).unwrap_or_default());
+            let similar = fresh(found, &because);
             if similar.len() >= 3 {
                 because.push((name.clone(), similar));
             }
@@ -756,8 +774,10 @@ impl Client {
             }
         }
         let (rows, mut genres) = (because.len(), because);
-        for genre in favorite_genres(&watched) {
-            let items = fresh(self.unwatched("Random", "20", &[("genres", &genre)])?, &genres);
+        let mut by_genre = by_genre?.into_iter();
+        for genre in liked {
+            let found = by_genre.next().map_or_else(|| self.of_genre(&genre), Ok)?;
+            let items = fresh(found, &genres);
             if items.len() >= 3 {
                 genres.push((genre, items));
             }
@@ -765,7 +785,7 @@ impl Client {
                 break;
             }
         }
-        let best = fresh(self.unwatched("CommunityRating", "20", &[("minCommunityRating", "6")])?, &[]);
+        let best = fresh(best?, &[]);
         let because = genres.drain(..rows).collect();
         Ok(Ideas { seeds, because, genres, best })
     }
@@ -847,7 +867,7 @@ impl Client {
         Ok(list.items.into_iter().map(|g| g.name).collect())
     }
 
-    pub fn search(&self, term: &str) -> Result<Vec<Item>> {
+    fn search(&self, term: &str) -> Result<Vec<Item>> {
         let list: ItemList = self.get(
             "/Items",
             &[
@@ -855,6 +875,7 @@ impl Client {
                 ("searchTerm", term),
                 ("recursive", "true"),
                 ("limit", "60"),
+                NO_COUNT,
                 ("includeItemTypes", "Movie,Series,Episode,Video,MusicVideo,MusicAlbum,Audio,BoxSet"),
                 ("fields", "PrimaryImageAspectRatio"),
             ],
@@ -862,7 +883,17 @@ impl Client {
         Ok(list.items)
     }
 
-    pub fn search_people(&self, term: &str) -> Result<Vec<Item>> {
+    /// Titles first, then people.
+    pub fn search_all(&self, term: &str) -> Result<Vec<Item>> {
+        std::thread::scope(|s| {
+            let people = s.spawn(|| self.search_people(term).unwrap_or_default());
+            let mut found = self.search(term)?;
+            found.extend(people.join().unwrap_or_default());
+            Ok(found)
+        })
+    }
+
+    fn search_people(&self, term: &str) -> Result<Vec<Item>> {
         let list: ItemList =
             self.get("/Persons", &[("userId", &self.user_id), ("searchTerm", term), ("limit", "20")])?;
         Ok(list.items)
@@ -880,6 +911,7 @@ impl Client {
                 ("sortBy", "PremiereDate,ProductionYear,SortName"),
                 ("sortOrder", "Descending"),
                 ("limit", "500"),
+                NO_COUNT,
                 ("fields", "PrimaryImageAspectRatio"),
             ],
         )?;

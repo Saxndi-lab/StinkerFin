@@ -415,7 +415,7 @@ impl Library {
         self.pages
             .entry(page)
             .or_default()
-            .reload(ctx, move || c.library_page(&q, page * PAGE_SIZE, PAGE_SIZE));
+            .look_up(ctx, move || c.library_page(&q, page * PAGE_SIZE, PAGE_SIZE));
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
@@ -507,7 +507,7 @@ impl Library {
         let card_w = (width - gap * (columns - 1) as f32) / columns as f32;
         let row_h = card_w / shape.aspect() + CARD_TEXT;
         let count = self.total.unwrap_or(columns * 4);
-        let mut wanted: Vec<usize> = vec![];
+        let mut wanted = 0..0;
 
         ui.spacing_mut().item_spacing.y = 16.0;
         ScrollArea::vertical().id_salt(("grid", self.generation)).auto_shrink(false).show_rows(
@@ -515,21 +515,23 @@ impl Library {
             row_h,
             count.div_ceil(columns),
             |ui, rows| {
+                let screen = rows.len();
+                let ahead = rows.start.saturating_sub(screen)..rows.end + screen;
+                wanted = (ahead.start * columns).min(count) / PAGE_SIZE..(ahead.end * columns).min(count).div_ceil(PAGE_SIZE);
+                let item = |index: usize| self.pages.get(&(index / PAGE_SIZE))?.value.as_ref()?.items.get(index % PAGE_SIZE);
+                // The rows that come next already get their pictures. Those on screen are asked
+                // for last, which puts them first.
+                for row in [rows.start.saturating_sub(1), rows.end] {
+                    for item in (row * columns..((row + 1) * columns).min(count)).filter_map(item) {
+                        super::widgets::fetch_picture(ui, cx, item, shape, card_w);
+                    }
+                }
                 for row in rows {
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         ui.add_space(PAGE_MARGIN);
                         for index in (row * columns..(row + 1) * columns).take_while(|i| *i < count) {
-                            let page = index / PAGE_SIZE;
-                            if !wanted.contains(&page) {
-                                wanted.push(page);
-                            }
-                            let item = self
-                                .pages
-                                .get(&page)
-                                .and_then(|p| p.value.as_ref())
-                                .and_then(|l| l.items.get(index % PAGE_SIZE));
-                            match item {
+                            match item(index) {
                                 Some(item) => {
                                     ui.push_id(index, |ui| card(ui, cx, item, shape, card_w));
                                 }
@@ -546,6 +548,8 @@ impl Library {
                 }
             },
         );
+        // What was only passed on the way isn't worth waiting for.
+        self.pages.retain(|n, p| *n == 0 || p.value.is_some() || !p.is_loading() || wanted.contains(n));
         for page in wanted {
             if self.pages.get(&page).is_none_or(|p| p.is_idle()) {
                 self.fetch(ui.ctx(), cx.client, page);
@@ -615,11 +619,7 @@ impl Search {
     pub fn refresh(&mut self, ctx: &egui::Context, client: &Arc<Client>) {
         if !self.input.term().is_empty() {
             let (c, term) = (client.clone(), self.input.term().to_owned());
-            self.results.reload(ctx, move || {
-                let mut found = c.search(&term)?;
-                found.extend(c.search_people(&term).unwrap_or_default());
-                Ok(found)
-            });
+            self.results.look_up(ctx, move || c.search_all(&term));
         }
     }
 

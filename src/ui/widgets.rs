@@ -136,6 +136,17 @@ pub fn placeholder_icon(item: &Item) -> &'static str {
     }
 }
 
+fn picture(item: &Item, shape: CardShape) -> Option<ImageRef> {
+    if shape == CardShape::Landscape { item.landscape() } else { item.poster() }
+}
+
+/// Gets the picture of a card that isn't on screen yet.
+pub fn fetch_picture(ui: &Ui, cx: &mut Cx, item: &Item, shape: CardShape, width: f32) {
+    if let Some(image) = picture(item, shape) {
+        cx.images.get(ui.ctx(), cx.client, &image, width * ui.ctx().pixels_per_point());
+    }
+}
+
 /// A clickable poster or still with its title. `width` excludes nothing: the
 /// card is exactly that wide.
 pub fn card(ui: &mut Ui, cx: &mut Cx, item: &Item, shape: CardShape, width: f32) {
@@ -152,8 +163,7 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, item: &Item, shape: CardShape, width: f32)
     let art = Rect::from_min_size(rect.min, vec2(width, art_h));
     let active = response.hovered() || response.has_focus();
     let hover = ui.ctx().animate_bool_with_time(response.id, active, 0.12);
-    let image = if shape == CardShape::Landscape { item.landscape() } else { item.poster() };
-        cover_image(ui, cx, art, image.as_ref(), RADIUS, placeholder_icon(item));
+    cover_image(ui, cx, art, picture(item, shape).as_ref(), RADIUS, placeholder_icon(item));
 
     let mut played_from_button = false;
     if hover > 0.0 {

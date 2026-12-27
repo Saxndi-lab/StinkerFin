@@ -20,7 +20,7 @@ use crate::tasks::Load;
 use crate::web::{self, Scores};
 
 pub struct Detail {
-    pub item: Item,
+    item: Arc<Item>,
     full: Load<Item>,
     seasons: Load<Vec<Item>>,
     season: Option<String>,
@@ -38,9 +38,10 @@ pub struct Detail {
 impl Detail {
     pub fn new(ctx: &egui::Context, offline: &Arc<Offline>, item: Item) -> Self {
         let (c, id) = (offline.client.clone(), item.id.clone());
-        let similar = Load::start(ctx, move || c.similar(&id));
+        let mut similar = Load::default();
+        similar.look_up(ctx, move || c.similar(&id));
         let mut page = Self {
-            item,
+            item: Arc::new(item),
             full: Load::default(),
             seasons: Load::default(),
             season: None,
@@ -59,21 +60,21 @@ impl Detail {
 
     pub fn refresh(&mut self, ctx: &egui::Context, offline: &Arc<Offline>) {
         let (o, id) = (offline.clone(), self.item.id.clone());
-        self.full.reload(ctx, move || o.client.item(&id).or_else(|e| o.item(&id).filter(|_| unreachable(&e)).ok_or(e)));
+        self.full.look_up(ctx, move || o.client.item(&id).or_else(|e| o.item(&id).filter(|_| unreachable(&e)).ok_or(e)));
         let client = &offline.client;
         match self.item.kind.as_str() {
             "Series" => {
                 let (c, id) = (client.clone(), self.item.id.clone());
-                self.seasons.reload(ctx, move || c.seasons(&id));
+                self.seasons.look_up(ctx, move || c.seasons(&id));
                 let (c, id) = (client.clone(), self.item.id.clone());
-                self.next_up.reload(ctx, move || c.next_up(Some(&id)));
+                self.next_up.look_up(ctx, move || c.next_up(Some(&id)));
                 if self.season.is_some() {
                     self.load_episodes(ctx, client);
                 }
             }
             "MusicAlbum" | "BoxSet" | "Playlist" => {
                 let (c, id) = (client.clone(), self.item.id.clone());
-                self.children.reload(ctx, move || c.children(&id));
+                self.children.look_up(ctx, move || c.children(&id));
             }
             _ => {}
         }
@@ -81,17 +82,17 @@ impl Detail {
 
     fn load_episodes(&mut self, ctx: &egui::Context, client: &Arc<Client>) {
         let (c, series, season) = (client.clone(), self.item.id.clone(), self.season.clone());
-        self.episodes.reload(ctx, move || c.episodes(&series, season.as_deref()));
+        self.episodes.look_up(ctx, move || c.episodes(&series, season.as_deref()));
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         if self.full.poll()
             && let Some(full) = &self.full.value
         {
-            self.item = full.clone();
+            self.item = Arc::new(full.clone());
             if let Some(id) = imdb_id(&self.item).filter(|_| self.scores.is_idle()) {
                 let (id, key) = (id.to_owned(), cx.settings.omdb_key.clone());
-                self.scores.reload(ui.ctx(), move || Ok(web::scores(&id, &key)));
+                self.scores.look_up(ui.ctx(), move || Ok(web::scores(&id, &key)));
             }
         }
         self.scores.poll();
@@ -250,11 +251,11 @@ impl Detail {
             if next.is_some() && next != self.target_id {
                 self.target_id = next.clone();
                 let (c, id) = (cx.client.clone(), next.unwrap_or_default());
-                self.target.reload(ui.ctx(), move || c.item(&id));
+                self.target.look_up(ui.ctx(), move || c.item(&id));
             }
             self.target.poll();
         }
-        let item = if self.item.kind == "Series" { self.target.value.as_ref() } else { Some(&self.item) };
+        let item = if self.item.kind == "Series" { self.target.value.as_ref() } else { Some(&*self.item) };
         let Some(source) = item.filter(|i| i.is_playable() && i.kind != "Audio").and_then(|i| i.media_sources.first())
         else {
             return;
@@ -503,7 +504,8 @@ fn list_row(ui: &mut Ui, id: &str, height: f32) -> (egui::Id, Rect, egui::Respon
 
 fn episode_row(ui: &mut Ui, cx: &mut Cx, e: &Item, choice: &TrackChoice) {
     let (id, rect, response) = list_row(ui, &e.id, 118.0);
-    if ui.is_rect_visible(rect) {
+    let visible = ui.is_rect_visible(rect);
+    if visible {
         let still = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(174.0, 98.0));
         cover_image(ui, cx, still, e.landscape().as_ref(), 8, icon::TELEVISION);
         if response.hovered() {
@@ -534,8 +536,10 @@ fn episode_row(ui: &mut Ui, cx: &mut Cx, e: &Item, choice: &TrackChoice) {
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(if played { "Mark as unwatched" } else { "Mark as watched" });
     let color = if played { theme::accent() } else { theme::line().lerp_to_gamma(theme::TEXT, toggle.hovered() as u8 as f32) };
-    ui.painter().text(tick.center(), Align2::CENTER_CENTER, icon::CHECK_CIRCLE, icon_font(22.0, played), color);
-    let state = cx.offline.state(&e.id);
+    if visible {
+        ui.painter().text(tick.center(), Align2::CENTER_CENTER, icon::CHECK_CIRCLE, icon_font(22.0, played), color);
+    }
+    let state = if visible { cx.offline.state(&e.id) } else { None };
     let place = tick.translate(vec2(-44.0, 0.0));
     let label = match &state {
         None => "Download to this PC",
@@ -552,6 +556,7 @@ fn episode_row(ui: &mut Ui, cx: &mut Cx, e: &Item, choice: &TrackChoice) {
         None => theme::MUTED,
     };
     match &state {
+        _ if !visible => {}
         Some((stage, done)) if *stage != Stage::Ready => {
             let text = format!("{:.0}%", (done * 100.0).floor());
             ui.painter().text(place.center(), Align2::CENTER_CENTER, text, font(12.5, Weight::SemiBold), color);
