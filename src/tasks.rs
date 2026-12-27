@@ -122,7 +122,9 @@ mod tests {
         let gate = Arc::new(Barrier::new(WORKERS + 1));
         for _ in 0..WORKERS {
             let gate = gate.clone();
-            spawn(move || drop(gate.wait()));
+            spawn(move || {
+                gate.wait();
+            });
         }
         let mut dropped = Load::default();
         dropped.look_up(&ctx, count);
