@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use ureq::ResponseExt;
 
 use crate::api::{ImageRef, POSTER, WIDE, make_agent, percent_encode};
+use crate::web::Scores;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -83,6 +84,13 @@ pub struct Title {
     backdrop_path: Option<String>,
     pub seasons: Vec<Season>,
     media_info: Option<MediaInfo>,
+    external_ids: ExternalIds,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct ExternalIds {
+    imdb_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -120,6 +128,37 @@ struct Request {
     is4k: bool,
     seasons: Vec<Season>,
     media: Option<Box<MediaInfo>>,
+}
+
+/// A score that Seerr looked up at IMDb or Rotten Tomatoes.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Rating {
+    url: String,
+    critics_score: Option<f64>,
+    audience_score: Option<f64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Ratings {
+    imdb: Option<Rating>,
+    rt: Option<Rating>,
+}
+
+impl From<Ratings> for Scores {
+    fn from(found: Ratings) -> Self {
+        let percent = |score: Option<f64>| score.map(|s| s.round().clamp(0.0, 100.0) as u8);
+        let rt = found.rt.unwrap_or_default();
+        Self {
+            imdb: found.imdb.and_then(|r| r.critics_score).filter(|s| *s > 0.0),
+            rotten_tomatoes: percent(rt.critics_score),
+            audience: percent(rt.audience_score),
+            // It is opened in the browser, so only the real site will do.
+            tomatoes_url: Some(rt.url).filter(|u| u.starts_with("https://www.rottentomatoes.com/")),
+            problem: None,
+        }
+    }
 }
 
 /// A quality to request a title in. Seerr keeps 4K apart: a title can be requested, and
@@ -257,6 +296,11 @@ impl Title {
             }
     }
 
+    /// Only known once the details are loaded.
+    pub fn imdb_id(&self) -> &str {
+        self.external_ids.imdb_id.as_deref().unwrap_or_default()
+    }
+
     /// The item in the library, once it is there.
     pub fn library_id(&self) -> Option<&str> {
         self.media_info.as_ref()?.jellyfin_media_id.as_deref().filter(|id| !id.is_empty())
@@ -376,6 +420,16 @@ impl Seerr {
         Ok(seen.into_iter().take(12).filter_map(|(kind, id)| self.details(kind, id).ok()).collect())
     }
 
+    /// What Seerr knows of the scores. Its search at Rotten Tomatoes goes by name and year.
+    pub fn scores(&self, kind: Kind, id: i64) -> Result<Scores> {
+        let ratings = if kind == Kind::Tv {
+            Ratings { rt: Some(self.get(&format!("/tv/{id}/ratings"))?), imdb: None }
+        } else {
+            self.get(&format!("/movie/{id}/ratingscombined"))?
+        };
+        Ok(ratings.into())
+    }
+
     /// The qualities that this user can choose from, never empty.
     pub fn qualities(&self, kind: Kind) -> Result<Vec<Quality>> {
         #[derive(Default, Deserialize)]
@@ -488,6 +542,20 @@ mod tests {
         assert_eq!(show.open_seasons(false), [3, 4]);
         assert_eq!(show.season_availability(4, true), Availability::Pending);
         assert_eq!(show.open_seasons(true), [1, 2, 3]);
+    }
+
+    #[test]
+    fn scores_are_read_and_may_be_missing() {
+        let scores = |json: &str| Scores::from(serde_json::from_str::<Ratings>(json).unwrap());
+        let both = scores(
+            r#"{"rt":{"title":"A","url":"https://www.rottentomatoes.com/m/a","criticsRating":"Fresh","criticsScore":87,
+                "audienceRating":"Upright","audienceScore":91,"year":2010},
+                "imdb":{"title":"A","url":"https://www.imdb.com/title/tt1","criticsScore":8.8,"criticsScoreCount":5}}"#,
+        );
+        assert_eq!((both.imdb, both.rotten_tomatoes, both.audience), (Some(8.8), Some(87), Some(91)));
+        assert_eq!(both.tomatoes_url.as_deref(), Some("https://www.rottentomatoes.com/m/a"));
+        let odd = scores(r#"{"rt":{"url":"file:///x","audienceScore":null}}"#);
+        assert_eq!(odd, Scores::default());
     }
 
     #[test]

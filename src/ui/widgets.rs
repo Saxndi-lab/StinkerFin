@@ -12,6 +12,7 @@ use super::theme::{self, Weight, font, icon_font};
 use super::{Action, Cx};
 use crate::api::{ImageRef, Item};
 use crate::config::CardSize;
+use crate::web::Scores;
 
 pub const PAGE_MARGIN: f32 = 36.0;
 const RADIUS: u8 = 10;
@@ -404,6 +405,59 @@ pub fn pill(ui: &mut Ui, text: &str) {
         .show(ui, |ui| {
             ui.label(egui::RichText::new(text).font(font(12.0, Weight::Medium)).color(theme::MUTED));
         });
+}
+
+/// The scores that are known, each a link where there is a page to open.
+pub fn score_pills(ui: &mut Ui, found: &Scores, imdb_id: &str) {
+    if found.imdb.is_none() && found.rotten_tomatoes.is_none() && found.audience.is_none() && found.problem.is_none() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if let Some(score) = found.imdb {
+            let url = format!("https://www.imdb.com/title/{imdb_id}/");
+            let pill = score_pill(ui, "IMDb", &format!("{score:.1}"), Color32::from_rgb(245, 197, 24));
+            linked(ui, pill, "Open on IMDb", Some(&url));
+        }
+        let (red, green) = (Color32::from_rgb(250, 92, 66), Color32::from_rgb(120, 190, 70));
+        let page = found.tomatoes_url.as_deref();
+        if let Some(score) = found.rotten_tomatoes {
+            // Rotten Tomatoes calls 60% and up fresh.
+            let (color, word) = if score >= 60 { (red, "Fresh") } else { (green, "Rotten") };
+            let pill = score_pill(ui, "Rotten Tomatoes", &format!("{score}%"), color);
+            linked(ui, pill, &format!("{word}, from critics"), page);
+        }
+        if let Some(score) = found.audience {
+            let pill = score_pill(ui, "Audience", &format!("{score}%"), if score >= 60 { red } else { green });
+            linked(ui, pill, "Viewers on Rotten Tomatoes", page);
+        }
+        if let Some(problem) = found.problem {
+            ui.label(egui::RichText::new(problem).color(theme::WARN));
+        }
+    });
+}
+
+fn linked(ui: &Ui, pill: Response, hint: &str, url: Option<&str>) {
+    let pill = pill.on_hover_text(hint);
+    if let Some(url) = url
+        && pill.on_hover_cursor(CursorIcon::PointingHand).clicked()
+    {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+    }
+}
+
+/// A score with the name of the site it comes from.
+fn score_pill(ui: &mut Ui, site: &str, score: &str, color: Color32) -> egui::Response {
+    let frame = egui::Frame::new().fill(theme::surface()).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 5));
+    let inner = frame.show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 7.0;
+        let label = |text: &str, color| {
+            egui::Label::new(egui::RichText::new(text).font(font(13.5, Weight::Bold)).color(color)).selectable(false)
+        };
+        ui.add(label(site, color));
+        ui.add(label(score, theme::TEXT));
+    });
+    inner.response.interact(Sense::click())
 }
 
 /// A centred message for empty lists and failures.

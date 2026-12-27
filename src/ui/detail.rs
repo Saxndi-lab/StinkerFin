@@ -8,7 +8,7 @@ use egui_phosphor::regular as icon;
 use super::theme::{self, Weight, font, icon_font};
 use super::widgets::{
     CardShape, PAGE_MARGIN, card_row, cover_image, error_notice, gradient, icon_toggle, pill, placeholder_icon,
-    primary_button, progress_bar, row, text_block,
+    primary_button, progress_bar, row, score_pills, text_block,
 };
 use super::{Action, Cx};
 use crate::api::{Client, ImageRef, Item, MediaSource, MediaStream, SubtitleChoice, TrackChoice};
@@ -221,35 +221,10 @@ impl Detail {
     }
 
     fn score_pills(&self, ui: &mut Ui) {
-        let found = self.scores.value.clone().unwrap_or_default();
+        let mut found = self.scores.value.clone().unwrap_or_default();
         let from_server = self.item.critic_rating.map(|r| r.round().clamp(0.0, 100.0) as u8);
-        let tomatoes = found.rotten_tomatoes.or(from_server);
-        if found.imdb.is_none() && tomatoes.is_none() && found.problem.is_none() {
-            return;
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if let Some(score) = found.imdb {
-                let url = format!("https://www.imdb.com/title/{}/", imdb_id(&self.item).unwrap_or_default());
-                score_pill(ui, "IMDb", &format!("{score:.1}"), Color32::from_rgb(245, 197, 24))
-                    .on_hover_text("Open on IMDb")
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-                    .then(|| ui.ctx().open_url(egui::OpenUrl::new_tab(url)));
-            }
-            if let Some(score) = tomatoes {
-                // Rotten Tomatoes calls 60% and up fresh.
-                let (color, word) = if score >= 60 {
-                    (Color32::from_rgb(250, 92, 66), "Fresh")
-                } else {
-                    (Color32::from_rgb(120, 190, 70), "Rotten")
-                };
-                score_pill(ui, "Rotten Tomatoes", &format!("{score}%"), color).on_hover_text(word);
-            }
-            if let Some(problem) = found.problem {
-                ui.label(egui::RichText::new(problem).color(theme::WARN));
-            }
-        });
+        found.rotten_tomatoes = found.rotten_tomatoes.or(from_server);
+        score_pills(ui, &found, imdb_id(&self.item).unwrap_or_default());
     }
 
     fn file_facts(&self, ui: &mut Ui) {
@@ -538,20 +513,6 @@ fn minutes(secs: f64) -> String {
 
 fn imdb_id(item: &Item) -> Option<&str> {
     item.provider_ids.get("Imdb")?.as_deref()
-}
-
-/// A score with the name of the site it comes from.
-fn score_pill(ui: &mut Ui, site: &str, score: &str, color: Color32) -> egui::Response {
-    let frame = egui::Frame::new().fill(theme::surface()).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 5));
-    let inner = frame.show(ui, |ui| {
-        ui.spacing_mut().item_spacing.x = 7.0;
-        let label = |text: &str, color| {
-            egui::Label::new(egui::RichText::new(text).font(font(13.5, Weight::Bold)).color(color)).selectable(false)
-        };
-        ui.add(label(site, color));
-        ui.add(label(score, theme::TEXT));
-    });
-    inner.response.interact(Sense::click())
 }
 
 /// Languages, size and bitrate, each with its name.

@@ -43,6 +43,10 @@ pub struct Scores {
     pub imdb: Option<f64>,
     /// Percent of positive reviews.
     pub rotten_tomatoes: Option<u8>,
+    /// Percent of viewers on Rotten Tomatoes who liked it.
+    pub audience: Option<u8>,
+    /// Its page at Rotten Tomatoes.
+    pub tomatoes_url: Option<String>,
     /// Something the user has to fix.
     pub problem: Option<&'static str>,
 }
@@ -64,6 +68,20 @@ pub fn scores(imdb_id: &str, omdb_key: &str) -> Scores {
         found.imdb = imdb_file().and_then(|f| imdb_score(BufReader::new(std::fs::File::open(f).ok()?), imdb_id));
     }
     found
+}
+
+/// Adds what is missing in the scores that were found elsewhere.
+pub fn complete_scores(found: &mut Scores, imdb_id: &str, omdb_key: &str) {
+    // Without a key there is no other source for Rotten Tomatoes.
+    if found.imdb.is_some() && (found.rotten_tomatoes.is_some() || omdb_key.is_empty()) {
+        return;
+    }
+    let more = scores(imdb_id, omdb_key);
+    found.imdb = found.imdb.or(more.imdb);
+    if found.rotten_tomatoes.is_none() {
+        found.rotten_tomatoes = more.rotten_tomatoes;
+        found.problem = more.problem;
+    }
 }
 
 fn is_imdb_title(id: &str) -> bool {
@@ -90,7 +108,7 @@ fn parse_omdb(body: &[u8]) -> Scores {
         // "N/A" when there is no score.
         imdb: answer.imdb.parse().ok(),
         rotten_tomatoes: tomatoes.and_then(|r| r.value.trim_end_matches('%').parse().ok()),
-        problem: None,
+        ..Default::default()
     }
 }
 
@@ -195,7 +213,7 @@ mod tests {
     fn omdb_answers_are_read() {
         let body = br#"{"Title":"X","Ratings":[{"Source":"Internet Movie Database","Value":"8.1/10"},
             {"Source":"Rotten Tomatoes","Value":"93%"}],"imdbRating":"8.1","Response":"True"}"#;
-        assert_eq!(parse_omdb(body), Scores { imdb: Some(8.1), rotten_tomatoes: Some(93), problem: None });
+        assert_eq!(parse_omdb(body), Scores { imdb: Some(8.1), rotten_tomatoes: Some(93), ..Default::default() });
         let missing = br#"{"Ratings":[],"imdbRating":"N/A","Response":"True"}"#;
         assert_eq!(parse_omdb(missing), Scores::default());
         assert_eq!(parse_omdb(b"<html>"), Scores::default());

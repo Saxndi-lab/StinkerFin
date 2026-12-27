@@ -52,6 +52,8 @@ Only the title, episode and time are shared. Posters are left out, because showi
 
 Scores need the title to have an IMDb number on your server.
 
+On the pages of titles to request, Seerr looks up the scores: IMDb and Rotten Tomatoes for movies, Rotten Tomatoes for shows. No OMDb key is needed there. What Seerr doesn't find comes from the sources above.
+
 ## Building
 
 The installer is built on Linux (or WSL):

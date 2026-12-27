@@ -9,12 +9,13 @@ use super::browse::SearchBox;
 use super::theme::{self, Weight, font, icon_font};
 use super::widgets::{
     CARD_TEXT, CardShape, PAGE_MARGIN, cover_image, error_notice, gradient, icon_text, notice, pill, primary_button,
-    row, section_title, text_block,
+    row, score_pills, section_title, text_block,
 };
 use super::{Action, Cx};
 use crate::api::Item;
 use crate::seerr::{Availability, Kind, Quality, Seerr, Title};
 use crate::tasks::Load;
+use crate::web::{self, Scores};
 
 const COLUMN_GAP: f32 = 18.0;
 
@@ -199,6 +200,7 @@ pub struct TitlePage {
     title: Title,
     full: Load<Title>,
     sending: Load<()>,
+    scores: Load<Scores>,
     qualities: Load<Vec<Quality>>,
     /// Until the user picks one, the first in the list, which is what Seerr would choose.
     quality: Option<Quality>,
@@ -212,6 +214,7 @@ impl TitlePage {
             title,
             full: Load::default(),
             sending: Load::default(),
+            scores: Load::default(),
             qualities: Load::default(),
             quality: None,
             seasons: None,
@@ -235,7 +238,16 @@ impl TitlePage {
             && let Some(full) = &self.full.value
         {
             self.title = full.clone();
+            if self.scores.is_idle() {
+                let (s, title, key) = (seerr.clone(), full.clone(), cx.settings.omdb_key.clone());
+                self.scores.reload(ui.ctx(), move || {
+                    let mut found = s.scores(title.media_type, title.id).unwrap_or_default();
+                    web::complete_scores(&mut found, title.imdb_id(), &key);
+                    Ok(found)
+                });
+            }
         }
+        self.scores.poll();
         if self.sending.poll() && self.sending.value.is_some() {
             // Nothing is ticked now, so that a second click doesn't request the rest.
             self.seasons = Some(vec![]);
@@ -276,9 +288,12 @@ impl TitlePage {
         ui.label(egui::RichText::new(title.name()).font(font(34.0, Weight::Bold)));
         let mut facts = vec![kind_and_year(&title)];
         facts.extend(title.runtime.filter(|m| *m > 0).map(|m| format!("{m} min")));
-        facts.extend(title.vote_average.filter(|v| *v > 0.0).map(|v| format!("★ {v:.1}")));
+        // From The Movie Database, so not next to another score out of 10.
+        let imdb = self.scores.value.as_ref().and_then(|s| s.imdb);
+        facts.extend(title.vote_average.filter(|v| *v > 0.0 && imdb.is_none()).map(|v| format!("★ {v:.1}")));
         facts.extend(title.genres.iter().take(3).map(|g| g.name.clone()));
         ui.label(egui::RichText::new(facts.join("  ·  ")).font(font(14.0, Weight::Medium)).color(theme::MUTED));
+        self.score_line(ui);
         ui.add_space(4.0);
 
         ui.horizontal(|ui| {
@@ -308,6 +323,20 @@ impl TitlePage {
             section_title(ui, "Seasons");
             self.season_list(ui);
         }
+    }
+
+    /// Always takes up a line, so that the buttons below don't move when the scores arrive.
+    fn score_line(&self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.set_min_height(28.0);
+            let note = match &self.scores.value {
+                Some(s) if *s != Scores::default() => return score_pills(ui, s, self.title.imdb_id()),
+                Some(_) => "No IMDb or Rotten Tomatoes score found",
+                None if self.full.error.is_some() => "",
+                None => "Looking up scores…",
+            };
+            ui.label(egui::RichText::new(note).font(font(13.0, Weight::Regular)).color(theme::MUTED));
+        });
     }
 
     /// What to request in. An empty one, without a profile, when the choices aren't known.
