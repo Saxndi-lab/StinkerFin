@@ -3,6 +3,8 @@
 //!
 //! Like the Jellyfin client, every call blocks and belongs on a worker thread.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -15,7 +17,7 @@ use crate::web::Scores;
 
 type Result<T> = std::result::Result<T, String>;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     #[default]
@@ -119,15 +121,162 @@ struct MediaInfo {
     jellyfin_media_id: Option<String>,
     seasons: Vec<Season>,
     requests: Vec<Request>,
+    download_status: Vec<Transfer>,
+    download_status4k: Vec<Transfer>,
+}
+
+impl MediaInfo {
+    fn status_in(&self, is4k: bool) -> i64 {
+        if is4k { self.status4k } else { self.status }
+    }
+
+    fn downloads(&self, is4k: bool) -> Vec<Download> {
+        gather(if is4k { &self.download_status4k } else { &self.download_status })
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(rename_all = "camelCase", default)]
 struct Request {
     status: i64,
     is4k: bool,
     seasons: Vec<Season>,
     media: Option<Box<MediaInfo>>,
+    requested_by: Option<Account>,
+    profile_name: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Account {
+    id: i64,
+    display_name: String,
+}
+
+/// An entry in the download queue of Radarr or Sonarr.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Transfer {
+    title: Option<String>,
+    size: Option<f64>,
+    size_left: Option<f64>,
+    status: Option<String>,
+    time_left: Option<String>,
+    download_id: Option<String>,
+    episode: Option<Episode>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Episode {
+    season_number: i64,
+    episode_number: i64,
+}
+
+/// One file or pack that is being downloaded.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Download {
+    pub name: String,
+    /// In bytes.
+    pub size: f64,
+    pub done: f64,
+    pub seconds_left: Option<u64>,
+    /// Something other than plain downloading, such as "Paused".
+    pub note: Option<&'static str>,
+}
+
+/// How much of the downloads is done, from 0 to 1.
+pub fn fraction(downloads: &[Download]) -> f32 {
+    let size: f64 = downloads.iter().map(|d| d.size).sum();
+    let done: f64 = downloads.iter().map(|d| d.done).sum();
+    if size > 0.0 { (done / size).clamp(0.0, 1.0) as f32 } else { 0.0 }
+}
+
+/// Sonarr lists a season pack once for each of its episodes, always with the size of the whole.
+fn gather(transfers: &[Transfer]) -> Vec<Download> {
+    let mut groups: Vec<Vec<&Transfer>> = vec![];
+    for t in transfers {
+        let same = |g: &&mut Vec<&Transfer>| t.download_id.is_some() && g[0].download_id == t.download_id;
+        match groups.iter_mut().find(same) {
+            Some(group) => group.push(t),
+            None => groups.push(vec![t]),
+        }
+    }
+    let download = |group: Vec<&Transfer>| {
+        let t = group[0];
+        let release = t.title.clone().unwrap_or_else(|| "Download".into());
+        let name = match &t.episode {
+            Some(e) if group.len() == 1 => format!("S{} E{}  ·  {release}", e.season_number, e.episode_number),
+            _ => release,
+        };
+        let size = t.size.unwrap_or(0.0).max(0.0);
+        Download {
+            name,
+            size,
+            done: (size - t.size_left.unwrap_or(size)).clamp(0.0, size),
+            seconds_left: t.time_left.as_deref().and_then(parse_time_left),
+            note: match t.status.as_deref().unwrap_or_default() {
+                "paused" => Some("Paused"),
+                "queued" | "delay" => Some("Queued"),
+                "completed" => Some("Moving into the library"),
+                "warning" => Some("Needs attention in Radarr or Sonarr"),
+                "failed" => Some("Failed"),
+                "downloadClientUnavailable" => Some("The download program isn't answering"),
+                _ => None,
+            },
+        }
+    };
+    groups.into_iter().map(download).collect()
+}
+
+/// Reads "00:12:30" or, from a day on, "1.02:00:00".
+fn parse_time_left(text: &str) -> Option<u64> {
+    let (days, clock) = text.split_once('.').filter(|(d, _)| !d.contains(':')).unwrap_or(("0", text));
+    let clock = clock.split('.').next()?;
+    let parts: Vec<u64> = clock.split(':').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    let [h, m, s] = parts[..] else { return None };
+    Some(days.parse::<u64>().ok()? * 86400 + h * 3600 + m * 60 + s)
+}
+
+/// Where a request stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Downloading,
+    /// Radarr or Sonarr has it, but nothing is being downloaded.
+    Waiting,
+    Pending,
+    /// Seerr couldn't hand it on.
+    Failed,
+    Ready,
+}
+
+/// A requested title and how far it is.
+#[derive(Clone, Debug)]
+pub struct Wanted {
+    pub title: Title,
+    pub is4k: bool,
+    pub stage: Stage,
+    pub downloads: Vec<Download>,
+    /// Part of a show is there already.
+    pub partly_there: bool,
+    /// Another user who asked for it.
+    pub asked_by: Option<String>,
+    pub quality: Option<String>,
+    pub library_id: Option<String>,
+}
+
+fn stage(request: i64, media: i64, downloading: bool) -> Option<Stage> {
+    match (request, media) {
+        // Declined, blocked or deleted.
+        (3, _) | (_, 6 | 7) => None,
+        _ if downloading => Some(Stage::Downloading),
+        (_, 5) => Some(Stage::Ready),
+        (1, _) => Some(Stage::Pending),
+        (4, _) => Some(Stage::Failed),
+        // This request is done, and the rest of the show wasn't asked for.
+        (5, _) => Some(Stage::Ready),
+        _ => Some(Stage::Waiting),
+    }
 }
 
 /// A score that Seerr looked up at IMDb or Rotten Tomatoes.
@@ -282,8 +431,13 @@ impl Title {
     }
 
     pub fn availability_in(&self, is4k: bool) -> Availability {
-        let status = self.media_info.as_ref().map_or(0, |m| if is4k { m.status4k } else { m.status });
-        Availability::from_media(status)
+        Availability::from_media(self.media_info.as_ref().map_or(0, |m| m.status_in(is4k)))
+    }
+
+    /// How far its download is, from 0 to 1, if there is one.
+    pub fn download_progress(&self, is4k: bool) -> Option<f32> {
+        let downloads = self.media_info.as_ref()?.downloads(is4k);
+        (!downloads.is_empty()).then(|| fraction(&downloads))
     }
 
     /// Whether any of it can still be requested.
@@ -341,6 +495,8 @@ pub struct Seerr {
     /// The Seerr account that belongs to the signed-in Jellyfin user.
     user: Option<i64>,
     pub version: String,
+    /// Titles by their number, because lists of requests don't have the names.
+    titles: Mutex<HashMap<(Kind, i64), Title>>,
 }
 
 impl Seerr {
@@ -366,7 +522,7 @@ impl Seerr {
         if info.version.is_empty() || base.is_empty() {
             return Err("That address isn't a Seerr server".into());
         }
-        let mut seerr = Self { agent, base, key: key.trim().to_owned(), user: None, version: info.version };
+        let mut seerr = Self { agent, base, key: key.trim().to_owned(), user: None, version: info.version, titles: Mutex::default() };
         seerr.get::<User>("/auth/me").map_err(|_| "Seerr didn't accept the API key".to_owned())?;
         seerr.user = seerr.get::<User>(&format!("/user/jellyfin/{jellyfin_user}")).ok().map(|u| u.id);
         Ok(seerr)
@@ -418,6 +574,51 @@ impl Seerr {
         }
         // The list has only numbers. Seerr keeps the names it looked up before.
         Ok(seen.into_iter().take(12).filter_map(|(kind, id)| self.details(kind, id).ok()).collect())
+    }
+
+    fn named(&self, kind: Kind, id: i64) -> Option<Title> {
+        let known = self.titles.lock().unwrap().get(&(kind, id)).cloned();
+        known.or_else(|| {
+            let title = self.details(kind, id).ok()?;
+            self.titles.lock().unwrap().insert((kind, id), title.clone());
+            Some(title)
+        })
+    }
+
+    /// The latest requests that this user may see, with their downloads.
+    pub fn wanted(&self) -> Result<Vec<Wanted>> {
+        let page: Page<Request> = self.get("/request?take=60&sort=added")?;
+        let mut out: Vec<Wanted> = vec![];
+        for r in page.results {
+            let Some(media) = r.media else { continue };
+            let downloads = media.downloads(r.is4k);
+            let Some(stage) = stage(r.status, media.status_in(r.is4k), !downloads.is_empty()) else { continue };
+            // A show may have several requests, for different seasons.
+            let same = |w: &&mut Wanted| {
+                (w.title.media_type, w.title.id, w.is4k) == (media.media_type, media.tmdb_id, r.is4k)
+            };
+            if let Some(known) = out.iter_mut().find(same) {
+                if known.stage == Stage::Ready {
+                    known.stage = stage;
+                }
+                continue;
+            }
+            if stage == Stage::Ready && out.iter().filter(|w| w.stage == Stage::Ready).count() >= 12 {
+                continue;
+            }
+            let Some(title) = self.named(media.media_type, media.tmdb_id) else { continue };
+            out.push(Wanted {
+                title,
+                is4k: r.is4k,
+                stage,
+                downloads,
+                partly_there: media.status_in(r.is4k) == 4,
+                asked_by: r.requested_by.filter(|a| Some(a.id) != self.user).map(|a| a.display_name),
+                quality: r.profile_name,
+                library_id: media.jellyfin_media_id.filter(|id| !id.is_empty()),
+            });
+        }
+        Ok(out)
     }
 
     /// What Seerr knows of the scores. Its search at Rotten Tomatoes goes by name and year.
@@ -542,6 +743,38 @@ mod tests {
         assert_eq!(show.open_seasons(false), [3, 4]);
         assert_eq!(show.season_availability(4, true), Availability::Pending);
         assert_eq!(show.open_seasons(true), [1, 2, 3]);
+    }
+
+    #[test]
+    fn downloads_are_added_up_once_per_pack() {
+        let media: MediaInfo = serde_json::from_str(
+            r#"{"status":3,"downloadStatus":[
+                {"title":"Show.S01","size":1000,"sizeLeft":250,"status":"downloading","timeLeft":"00:01:30","downloadId":"A",
+                 "episode":{"seasonNumber":1,"episodeNumber":1}},
+                {"title":"Show.S01","size":1000,"sizeLeft":250,"status":"downloading","timeLeft":"00:01:30","downloadId":"A",
+                 "episode":{"seasonNumber":1,"episodeNumber":2}},
+                {"title":"Show.S02E03","size":1000,"sizeLeft":1000,"status":"queued","timeLeft":null,"downloadId":"B",
+                 "episode":{"seasonNumber":2,"episodeNumber":3}}]}"#,
+        )
+        .unwrap();
+        let found = media.downloads(false);
+        let names: Vec<_> = found.iter().map(|d| (d.name.as_str(), d.seconds_left, d.note)).collect();
+        assert_eq!(names, [("Show.S01", Some(90), None), ("S2 E3  ·  Show.S02E03", None, Some("Queued"))]);
+        assert_eq!(fraction(&found), 0.375);
+        assert!(media.downloads(true).is_empty());
+        assert_eq!(parse_time_left("1.02:00:05"), Some(93605));
+        assert_eq!(parse_time_left("00:00:07.123"), Some(7));
+        assert_eq!(parse_time_left("soon"), None);
+    }
+
+    #[test]
+    fn requests_have_a_stage() {
+        assert_eq!(stage(2, 3, true), Some(Stage::Downloading));
+        assert_eq!(stage(2, 3, false), Some(Stage::Waiting));
+        assert_eq!(stage(1, 2, false), Some(Stage::Pending));
+        assert_eq!(stage(4, 3, false), Some(Stage::Failed));
+        assert_eq!(stage(5, 5, false), Some(Stage::Ready));
+        assert_eq!(stage(3, 1, false), None);
     }
 
     #[test]

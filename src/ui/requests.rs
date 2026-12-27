@@ -21,6 +21,14 @@ const COLUMN_GAP: f32 = 18.0;
 
 type List = Load<Vec<Title>>;
 
+/// Says how far a download is, where that is known.
+fn state_label(title: &Title, is4k: bool) -> Option<String> {
+    match title.download_progress(is4k) {
+        Some(done) => Some(format!("Downloading {:.0}%", (done * 100.0).floor())),
+        None => title.availability_in(is4k).label().map(str::to_owned),
+    }
+}
+
 fn availability_color(state: Availability) -> Color32 {
     match state {
         Availability::Available => Color32::from_rgb(52, 168, 104),
@@ -47,8 +55,8 @@ fn title_card(ui: &mut Ui, cx: &mut Cx, title: &Title, width: f32) {
         ui.painter().rect_stroke(art, 10, stroke, egui::StrokeKind::Inside);
     }
     let state = title.availability();
-    if let Some(label) = state.label() {
-        let galley = ui.painter().layout_no_wrap(label.to_owned(), font(11.0, Weight::SemiBold), Color32::WHITE);
+    if let Some(label) = state_label(title, false) {
+        let galley = ui.painter().layout_no_wrap(label, font(11.0, Weight::SemiBold), Color32::WHITE);
         let tag = Rect::from_min_size(art.min + vec2(8.0, 8.0), galley.size() + vec2(14.0, 8.0));
         ui.painter().rect_filled(tag, 6.0, availability_color(state));
         ui.painter().galley(tag.min + vec2(7.0, 4.0), galley, Color32::WHITE);
@@ -62,7 +70,7 @@ fn title_card(ui: &mut Ui, cx: &mut Cx, title: &Title, width: f32) {
     }
 }
 
-fn kind_and_year(title: &Title) -> String {
+pub fn kind_and_year(title: &Title) -> String {
     let kind = if title.media_type == Kind::Tv { "Show" } else { "Movie" };
     title.year().map_or(kind.into(), |y| format!("{kind}  ·  {y}"))
 }
@@ -77,6 +85,19 @@ pub fn title_row(ui: &mut Ui, cx: &mut Cx, heading: &str, titles: &[Title]) {
             ui.push_id((t.id, t.media_type == Kind::Tv), |ui| title_card(ui, cx, t, width));
         }
     });
+}
+
+/// Says why there is no connection to Seerr.
+pub fn no_seerr(ui: &mut Ui, cx: &mut Cx) {
+    match &cx.seerr.error {
+        Some(e) => {
+            if error_notice(ui, &format!("{e}. The address is in Settings > Seerr.")) {
+                cx.actions.push(Action::ConnectSeerr);
+            }
+        }
+        None if cx.seerr.is_loading() => notice(ui, icon::PLUGS, "Connecting to Seerr…", ""),
+        None => notice(ui, icon::PLUGS, "Seerr isn't connected", "Press Connect in Settings > Seerr."),
+    }
 }
 
 #[derive(Default)]
@@ -97,18 +118,7 @@ impl Requests {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let Some(seerr) = cx.seerr.value.clone() else {
-            match &cx.seerr.error {
-                Some(e) => {
-                    if error_notice(ui, &format!("{e}. The address is in Settings > Seerr.")) {
-                        cx.actions.push(Action::ConnectSeerr);
-                    }
-                }
-                None if cx.seerr.is_loading() => notice(ui, icon::PLUGS, "Connecting to Seerr…", ""),
-                None => notice(ui, icon::PLUGS, "Seerr isn't connected", "Press Connect in Settings > Seerr."),
-            }
-            return;
-        };
+        let Some(seerr) = cx.seerr.value.clone() else { return no_seerr(ui, cx) };
         for load in [&mut self.results, &mut self.mine, &mut self.trending, &mut self.movies, &mut self.shows] {
             load.poll();
         }
@@ -398,11 +408,11 @@ impl TitlePage {
         let quality = self.quality();
         let chosen = if show { self.chosen() } else { vec![] };
         if !self.title.is_open(quality.is4k) {
-            let state = match self.title.availability() {
-                Availability::Blocked => Availability::Blocked,
-                _ => self.title.availability_in(quality.is4k),
+            let label = match self.title.availability() {
+                Availability::Blocked => Availability::Blocked.label().map(str::to_owned),
+                _ => state_label(&self.title, quality.is4k),
             };
-            pill(ui, state.label().unwrap_or("Not released yet"));
+            pill(ui, label.as_deref().unwrap_or("Not released yet"));
             return;
         }
         let label = match chosen.len() {

@@ -16,6 +16,7 @@ use crate::seerr::Seerr;
 use crate::tasks::{self, Load};
 use crate::ui::browse::{Home, Library, Search};
 use crate::ui::detail::Detail;
+use crate::ui::downloads::Downloads;
 use crate::ui::login::Login;
 use crate::ui::person::Person;
 use crate::ui::requests::{Requests, TitlePage};
@@ -31,6 +32,7 @@ enum Page {
     Person(Box<Person>),
     Requests(Box<Requests>),
     Title(Box<TitlePage>),
+    Downloads(Box<Downloads>),
     Settings,
 }
 
@@ -126,7 +128,7 @@ impl SignedIn {
                 Page::Detail(p) => p.refresh(ctx, &self.client),
                 Page::Person(p) => p.refresh(ctx, &self.client),
                 Page::Search(p) => p.refresh(ctx, &self.client),
-                Page::Home | Page::Settings | Page::Requests(_) | Page::Title(_) => {}
+                Page::Home | Page::Settings | Page::Requests(_) | Page::Title(_) | Page::Downloads(_) => {}
             }
         }
     }
@@ -345,6 +347,7 @@ impl App {
                 Page::Person(p) => p.ui(ui, &mut cx),
                 Page::Requests(p) => p.ui(ui, &mut cx),
                 Page::Title(p) => p.ui(ui, &mut cx),
+                Page::Downloads(p) => p.ui(ui, &mut cx),
                 Page::Settings => settings::ui(ui, &mut cx, &main.user, &main.server),
             });
             if has_back {
@@ -435,6 +438,10 @@ fn sidebar(ui: &mut Ui, main: &mut SignedIn, has_seerr: bool) {
             }
             if has_seerr && nav(ui, icon::PLUS_CIRCLE, "Requests", matches!(current, Page::Requests(_)), compact) {
                 go = Some(Page::Requests(Box::default()));
+            }
+            let on = matches!(current, Page::Downloads(_));
+            if has_seerr && nav(ui, icon::DOWNLOAD_SIMPLE, "Downloads", on, compact) {
+                go = Some(Page::Downloads(Box::default()));
             }
             ui.add_space(14.0);
             let settings_on = matches!(current, Page::Settings);

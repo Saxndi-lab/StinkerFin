@@ -544,7 +544,7 @@ fn file_facts(source: &MediaSource) -> Vec<(&'static str, String)> {
 }
 
 /// Counted like Windows Explorer, where 1 GB is 1024 MB.
-fn format_size(bytes: i64) -> String {
+pub fn format_size(bytes: i64) -> String {
     let mb = bytes as f64 / 1024.0 / 1024.0;
     if mb < 1000.0 { format!("{mb:.0} MB") } else { format!("{:.1} GB", mb / 1024.0) }
 }

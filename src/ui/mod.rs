@@ -1,5 +1,6 @@
 pub mod browse;
 pub mod detail;
+pub mod downloads;
 pub mod login;
 pub mod look;
 pub mod person;
