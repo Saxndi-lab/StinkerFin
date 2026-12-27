@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::APP_NAME;
+use crate::rtx::{Cleaning, Level, Tuning};
 
 /// What the banner at the top of the home page shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,9 +71,18 @@ pub struct Settings {
     pub look: Look,
     pub hardware_decoding: bool,
     pub hdr_output: bool,
-    /// NVIDIA RTX Video Super Resolution and RTX Video HDR.
-    pub rtx_upscaling: bool,
+    /// What NVIDIA RTX cards do for the picture, chosen in the player.
+    #[serde(deserialize_with = "Level::read")]
+    pub rtx_upscaling: Level,
+    pub rtx_tuning: Tuning,
+    pub rtx_cleaning: Cleaning,
+    /// How many frames there are for each one of the video.
+    pub rtx_frames: u32,
+    /// From 0 for the fastest to 2 for the best frames.
+    pub rtx_model: u32,
     pub rtx_hdr: bool,
+    /// Shows the original and the new frame rate over the picture.
+    pub rtx_rates: bool,
     pub audio_passthrough: bool,
     pub audio_exclusive: bool,
     pub autoplay_next: bool,
@@ -112,8 +122,13 @@ impl Default for Settings {
             look: Look::default(),
             hardware_decoding: true,
             hdr_output: true,
-            rtx_upscaling: false,
+            rtx_upscaling: Level::Off,
+            rtx_tuning: Tuning::Standard,
+            rtx_cleaning: Cleaning::Nothing,
+            rtx_frames: 1,
+            rtx_model: 1,
             rtx_hdr: false,
+            rtx_rates: false,
             audio_passthrough: false,
             audio_exclusive: false,
             autoplay_next: true,

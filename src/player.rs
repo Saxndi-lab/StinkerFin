@@ -25,6 +25,8 @@ use crate::syncplay::{Playback, Wish};
 use crate::tasks::Load;
 use crate::ui::theme;
 
+mod rtx_menu;
+
 const PANEL: u32 = 0x14161D;
 const HIDE_AFTER: f64 = 2.8;
 const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -120,6 +122,17 @@ enum Menu {
     /// Subtitles on the internet.
     FindSubtitles,
     Languages,
+    Rtx,
+    RtxUpscaling,
+    RtxFrames,
+    /// Getting what NVIDIA doesn't let the app bring along.
+    RtxFiles,
+}
+
+impl Menu {
+    fn is_rtx(self) -> bool {
+        matches!(self, Menu::Rtx | Menu::RtxUpscaling | Menu::RtxFrames | Menu::RtxFiles)
+    }
 }
 
 /// Where the window is, its size without the frame, and whether it is maximized.
@@ -192,7 +205,7 @@ pub struct Player {
     adding: Load<(MediaSource, i64)>,
 
     // Controls
-    /// The filter for NVIDIA cards that is in use, and since when the picture has had its size.
+    /// The filters for NVIDIA cards that are in use, and since when the picture has had its size.
     rtx: String,
     rtx_since: Instant,
     rtx_size: (Vec2, Instant),
@@ -616,7 +629,12 @@ impl Player {
         settings.max_bitrate = self.settings.max_bitrate;
         settings.subtitle_language.clone_from(&self.settings.subtitle_language);
         settings.rtx_upscaling = self.settings.rtx_upscaling;
+        settings.rtx_tuning = self.settings.rtx_tuning;
+        settings.rtx_cleaning = self.settings.rtx_cleaning;
+        settings.rtx_frames = self.settings.rtx_frames;
+        settings.rtx_model = self.settings.rtx_model;
         settings.rtx_hdr = self.settings.rtx_hdr;
+        settings.rtx_rates = self.settings.rtx_rates;
     }
 
     /// What another device needs to go on from here: the item, position and tracks.
@@ -984,8 +1002,7 @@ enum MenuAction {
     ServerAudio(i64),
     ServerSubtitle(i64),
     Quality(i64),
-    RtxUpscaling,
-    RtxHdr,
+    Rtx(rtx_menu::Choice),
     Device(Box<Device>),
     Open(Menu),
     FindSubtitles,
@@ -1187,11 +1204,12 @@ impl Player {
                 Key::F | Key::F11 => self.toggle_fullscreen(ctx),
                 Key::P => self.toggle_mini(ctx),
                 // The mini player has no room for these.
-                Key::I | Key::A | Key::C | Key::Q if self.mini.is_some() => {}
+                Key::I | Key::A | Key::C | Key::Q | Key::R if self.mini.is_some() => {}
                 Key::I => self.show_stats = !self.show_stats,
                 Key::A => self.toggle_menu(Menu::Audio),
                 Key::C => self.toggle_menu(Menu::Subtitles),
                 Key::Q => self.toggle_menu(Menu::Quality),
+                Key::R if cfg!(windows) => self.toggle_menu(Menu::Rtx),
                 Key::N => {
                     self.play_next(ctx);
                 }
@@ -1342,6 +1360,10 @@ impl Player {
             draw_spinner(&mut canvas, (size / 2.0).to_pos2(), 26.0 * k, now);
             ctx.request_repaint_after(Duration::from_millis(33));
         }
+        if self.settings.rtx_rates && self.mini.is_none() {
+            self.draw_rates(&mut canvas, &s, size, k);
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
         if self.show_stats {
             self.draw_stats(&mut canvas, &s, k);
         }
@@ -1364,59 +1386,6 @@ impl Player {
             self.hdr_seen.set((on, Some(Instant::now())));
         }
         on
-    }
-
-    /// The switches for NVIDIA cards, with the reason if one does nothing right now.
-    fn rtx_rows(&self, s: &State) -> [MenuRow; 2] {
-        let row = |label: &str, on: bool, idle: &str, action| MenuRow {
-            label: label.into(),
-            detail: if on { idle.into() } else { String::new() },
-            selected: on,
-            action,
-        };
-        let is_hdr = matches!(s.video.gamma.as_deref(), Some("pq" | "hlg"));
-        let sharp = !is_hdr && s.started && rtx_filter(&s.video, self.rtx_size.0, true, false).is_empty();
-        // The picture only changes if the filter works on this computer.
-        let tried = self.rtx_since.elapsed() > Duration::from_secs(1);
-        let failed = |part: &str, same: bool| tried && same && self.rtx.contains(part);
-        let no_scaling = failed("scale=", s.picture.w == s.video.w);
-        let no_hdr = failed("true-hdr", s.picture.gamma == s.video.gamma);
-        let idle = match () {
-            () if is_hdr => "Not for HDR",
-            () if sharp => "Sharp already",
-            () if no_scaling => "Not available",
-            () => "",
-        };
-        let upscaling = row("RTX upscaling", self.settings.rtx_upscaling, idle, MenuAction::RtxUpscaling);
-        let idle = match () {
-            () if is_hdr => "HDR already",
-            () if !self.hdr_screen() => "HDR is off",
-            () if no_hdr => "Not available",
-            () => "",
-        };
-        [upscaling, row("RTX HDR", self.settings.rtx_hdr, idle, MenuAction::RtxHdr)]
-    }
-
-    /// Keeps the filter for NVIDIA cards in line with the video and the window.
-    fn enhance(&mut self, s: &State, size: Vec2) {
-        let wanted = self.settings.rtx_upscaling || self.settings.rtx_hdr || !self.rtx.is_empty();
-        if !wanted || !cfg!(windows) || !s.started {
-            return;
-        }
-        if self.rtx_size.0 != size {
-            self.rtx_size = (size, Instant::now());
-        }
-        // Not while the window is being resized, because each change interrupts the video.
-        if self.rtx_size.1.elapsed() < Duration::from_millis(400) {
-            return;
-        }
-        let hdr = self.settings.rtx_hdr && self.hdr_screen();
-        let filter = rtx_filter(&s.video, size, self.settings.rtx_upscaling, hdr);
-        if filter != self.rtx {
-            self.mpv.command(&["vf", "set", &filter]);
-            self.rtx = filter;
-            self.rtx_since = Instant::now();
-        }
     }
 
     fn present(&mut self, ass: String, size: Vec2) {
@@ -1638,14 +1607,20 @@ impl Player {
             (1, icon::INFO, self.show_stats),
             (2, icon::GAUGE, self.menu == Some(Menu::Speed) || s.speed != 1.0),
             (5, icon::SLIDERS_HORIZONTAL, self.menu == Some(Menu::Quality) || self.settings.max_bitrate > 0),
+            (8, "", self.menu.is_some_and(Menu::is_rtx) || !self.rtx.is_empty()),
             (3, icon::SUBTITLES, matches!(self.menu, Some(Menu::Subtitles | Menu::FindSubtitles | Menu::Languages))),
             (4, icon::WAVEFORM, self.menu == Some(Menu::Audio)),
             (7, icon::PICTURE_IN_PICTURE, false),
             (6, icon::SCREENCAST, self.menu == Some(Menu::Devices)),
         ] {
             // The group sets the speed, and can't follow to another device.
-            if self.group.is_some() && matches!(n, 2 | 6) {
+            if self.group.is_some() && matches!(n, 2 | 6) || n == 8 && !cfg!(windows) {
                 continue;
+            }
+            if n == 8 {
+                right -= 4.0 * k;
+                let colour = if active { theme::accent_hex() } else { WHITE };
+                c.text(pos2(right, y), Align::Center, 14.0 * k, true, colour, 0.95, "RTX");
             }
             if button(c, pos2(right, y), d, glyph, false, active) {
                 hit = Some(n);
@@ -1660,6 +1635,7 @@ impl Player {
             Some(4) => self.toggle_menu(Menu::Audio),
             Some(5) => self.toggle_menu(Menu::Quality),
             Some(7) => self.enter_mini(ctx),
+            Some(8) => self.toggle_menu(Menu::Rtx),
             Some(6) => {
                 self.toggle_menu(Menu::Devices);
                 let client = self.client.clone();
@@ -1849,7 +1825,7 @@ impl Player {
                     _ => "Copy on this PC".into(),
                 };
                 let copy = MenuRow { label, detail: String::new(), selected: true, action: MenuAction::Nothing };
-                std::iter::once(copy).chain(self.rtx_rows(s)).collect()
+                vec![copy]
             }
             Menu::Quality => QUALITIES
                 .iter()
@@ -1864,8 +1840,8 @@ impl Player {
                     selected: rate == self.settings.max_bitrate,
                     action: MenuAction::Quality(rate),
                 })
-                .chain(self.rtx_rows(s))
                 .collect(),
+            Menu::Rtx | Menu::RtxUpscaling | Menu::RtxFrames | Menu::RtxFiles => self.rtx_rows(menu, s),
             Menu::Devices => self
                 .devices
                 .value
@@ -2003,7 +1979,8 @@ impl Player {
         let rows = self.menu_rows(menu, s).len().clamp(1, room.clamp(2, 10));
         let width = match menu {
             Menu::Speed => 170.0,
-            Menu::Quality => 290.0,
+            Menu::Quality => 250.0,
+            Menu::Rtx | Menu::RtxUpscaling | Menu::RtxFrames | Menu::RtxFiles => 420.0,
             Menu::Devices => 280.0,
             Menu::Audio | Menu::Subtitles => 400.0,
             Menu::FindSubtitles => 560.0,
@@ -2084,13 +2061,13 @@ impl Player {
             if row.selected {
                 c.icon(pos2(r.min.x + 16.0 * k, r.center().y), 16.0 * k, icon::CHECK, false, theme::accent_hex(), 1.0);
             }
-            let detail_w = if row.detail.is_empty() { 0.0 } else { (row.detail.len() as f32 * 6.4).max(62.0) * k };
+            let detail_w = if row.detail.is_empty() { 0.0 } else { (row.detail.chars().count() as f32 * 7.0).max(66.0) * k };
             let label = ellipsize(&row.label, 14.0 * k, r.width() - 48.0 * k - detail_w);
             let alpha = if row.selected { 1.0 } else if inert { 0.55 } else { 0.85 };
             c.text(pos2(r.min.x + 34.0 * k, r.center().y), Align::Left, 14.0 * k, row.selected, WHITE, alpha, &label);
             if !row.detail.is_empty() {
                 let at = pos2(r.max.x - 10.0 * k, r.center().y);
-                c.text(at, Align::Right, 11.0 * k, false, WHITE, 0.5, &ellipsize(&row.detail, 11.0 * k, detail_w));
+                c.text(at, Align::Right, 12.0 * k, false, WHITE, 0.6, &ellipsize(&row.detail, 12.0 * k, detail_w));
             }
         }
         if max_scroll > 0 {
@@ -2104,7 +2081,7 @@ impl Player {
         }
         if let Some(action) = chosen.filter(|a| !matches!(a, MenuAction::Delay)) {
             // Switches leave the menu open.
-            if !matches!(action, MenuAction::RtxUpscaling | MenuAction::RtxHdr) {
+            if !matches!(action, MenuAction::Rtx(_)) {
                 self.close_menu();
             }
             match action {
@@ -2117,8 +2094,7 @@ impl Player {
                     self.restart(ctx, self.tried_transcoding, None, None);
                 }
                 MenuAction::Quality(_) => {}
-                MenuAction::RtxUpscaling => self.settings.rtx_upscaling ^= true,
-                MenuAction::RtxHdr => self.settings.rtx_hdr ^= true,
+                MenuAction::Rtx(choice) => self.choose_rtx(ctx, choice),
                 MenuAction::Device(device) => self.cast_to = Some(*device),
                 MenuAction::Open(menu) => self.open_menu(menu),
                 MenuAction::FindSubtitles => self.find_subtitles(ctx),
@@ -2207,17 +2183,7 @@ impl Player {
                     v.hw_pixelformat.as_deref().or(v.pixelformat.as_deref()).unwrap_or("?")
                 ),
             ),
-            (
-                "RTX",
-                match (&s.picture, self.rtx.is_empty()) {
-                    (_, true) => "Off".into(),
-                    (p, _) if p.w == v.w && p.gamma == v.gamma => "Not available".into(),
-                    (p, _) => {
-                        let hdr = if p.gamma != v.gamma { "  HDR" } else { "" };
-                        format!("{}×{}{hdr}", p.w, p.h)
-                    }
-                },
-            ),
+            ("RTX", self.rtx_text(s)),
             ("Audio", s.audio_codec.clone()),
             (
                 "Output",
@@ -2257,25 +2223,6 @@ fn resize_edge(p: Pos2, size: Vec2, reach: f32) -> Option<(egui::ResizeDirection
         (.., true) => (D::South, CursorIcon::ResizeVertical),
         _ => return None,
     })
-}
-
-/// mpv's filter that has the driver scale the video up to `size` and turn it into HDR.
-fn rtx_filter(video: &VideoParams, size: Vec2, upscale: bool, hdr: bool) -> String {
-    // HDR and Dolby Vision keep their own colours, which the driver would change.
-    if video.w <= 0 || video.h <= 0 || matches!(video.gamma.as_deref(), Some("pq" | "hlg")) {
-        return String::new();
-    }
-    let fit = (size.x / video.w as f32).min(size.y / video.h as f32);
-    // In steps, so small changes of the window don't matter.
-    let scale = (fit * 10.0 - 0.1).ceil().min(40.0) / 10.0;
-    let mut options = vec![];
-    if upscale && scale > 1.0 {
-        options.push(format!("scale={scale}:scaling-mode=nvidia"));
-    }
-    if hdr {
-        options.push("nvidia-true-hdr=yes".into());
-    }
-    if options.is_empty() { String::new() } else { format!("d3d11vpp={}", options.join(":")) }
 }
 
 fn draw_spinner(c: &mut Canvas, center: Pos2, radius: f32, now: f64) {
@@ -2364,20 +2311,6 @@ mod tests {
         // Converted: one audio track, and every subtitle as a separate file.
         let tracks = [track("audio", "", false, true), track("sub", "English", true, true)];
         assert_eq!(selected_streams(&source, true, &tracks), (Some(2), Some(4)));
-    }
-
-    #[test]
-    fn rtx_only_touches_video_it_can_improve() {
-        let video = |w, h, gamma: &str| VideoParams { w, h, gamma: Some(gamma.into()), ..Default::default() };
-        let (full_hd, screen) = (video(1920, 1080, "bt.1886"), vec2(3840.0, 2160.0));
-        assert_eq!(rtx_filter(&full_hd, screen, true, false), "d3d11vpp=scale=2:scaling-mode=nvidia");
-        assert_eq!(
-            rtx_filter(&full_hd, vec2(2560.0, 1440.0), true, true),
-            "d3d11vpp=scale=1.4:scaling-mode=nvidia:nvidia-true-hdr=yes"
-        );
-        assert_eq!(rtx_filter(&full_hd, vec2(1920.0, 1080.0), true, false), "");
-        assert_eq!(rtx_filter(&full_hd, vec2(1280.0, 720.0), true, true), "d3d11vpp=nvidia-true-hdr=yes");
-        assert_eq!(rtx_filter(&video(1920, 1080, "pq"), screen, true, true), "");
     }
 
     #[test]

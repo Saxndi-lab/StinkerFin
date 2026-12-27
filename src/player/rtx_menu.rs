@@ -1,0 +1,459 @@
+//! The player's side of the NVIDIA RTX features: their menu, mpv's filters for them, and
+//! the display of frame rates.
+
+use super::*;
+use crate::rtx::{self, Cleaning, Fetching, Level, Part, Plan, Tuning};
+
+const LEVELS: [(Level, &str, &str); 6] = [
+    (Level::Off, "Off", ""),
+    (Level::Driver, "Driver", "Level from the NVIDIA app"),
+    (Level::Low, "Low", "Fastest"),
+    (Level::Medium, "Medium", "Balanced"),
+    (Level::High, "High", "More detail"),
+    (Level::Ultra, "Ultra", "Most detail, slowest"),
+];
+
+const TUNINGS: [(Tuning, &str); 3] = [
+    (Tuning::Standard, "Any kind"),
+    (Tuning::HighBitrate, "Clean, high bitrate"),
+    (Tuning::Camera, "Noisy or soft"),
+];
+
+const CLEANINGS: [(Cleaning, &str); 3] =
+    [(Cleaning::Nothing, "Leave as it is"), (Cleaning::Denoise, "Remove noise"), (Cleaning::Sharpen, "Sharpen")];
+
+const MODELS: [&str; 3] = ["Fast", "Balanced", "Best"];
+
+/// How many frames there can be for each one of the video.
+const FRAMES: [u32; 4] = [1, 2, 4, 6];
+
+#[derive(Clone, Copy)]
+pub(super) enum Choice {
+    Level(Level),
+    Tuning,
+    Cleaning,
+    Frames(u32),
+    Model,
+    Hdr,
+    Rates,
+    License,
+    Fetch,
+    Retry,
+}
+
+fn next<T: Copy + PartialEq>(all: impl Iterator<Item = T> + Clone, now: T) -> T {
+    all.clone().skip_while(|v| *v != now).nth(1).or(all.clone().next()).unwrap_or(now)
+}
+
+fn name<T: Copy + PartialEq>(all: &[(T, &'static str)], now: T) -> &'static str {
+    all.iter().find(|v| v.0 == now).map_or("", |v| v.1)
+}
+
+/// A frame rate, without decimals that say nothing.
+fn rate_text(rate: f64) -> String {
+    let text = format!("{rate:.2}");
+    format!("{} fps", text.trim_end_matches('0').trim_end_matches('.'))
+}
+
+fn is_hdr(video: &VideoParams) -> bool {
+    matches!(video.gamma.as_deref(), Some("pq" | "hlg"))
+}
+
+/// What is possible right now.
+#[derive(Clone, Copy)]
+struct Able {
+    /// NVIDIA's own levels, instead of the driver's.
+    levels: bool,
+    frames: bool,
+    hdr: bool,
+}
+
+/// The size a level of upscaling makes, if it makes the picture larger.
+fn target(video: &VideoParams, size: Vec2) -> Option<(u32, u32)> {
+    if video.w <= 0 || video.h <= 0 || is_hdr(video) {
+        return None;
+    }
+    rtx::enlarged((video.w as u32, video.h as u32), (size.x, size.y))
+}
+
+/// mpv's filters for what was chosen.
+fn filters(chosen: &Settings, video: &VideoParams, size: Vec2, able: Able) -> String {
+    if video.w <= 0 || video.h <= 0 {
+        return String::new();
+    }
+    let level = chosen.rtx_upscaling;
+    // Video with an odd size can't have half as much colour.
+    let whole = video.w % 2 == 0 && video.h % 2 == 0;
+    let target = target(video, size);
+    let quality = rtx::quality(level, chosen.rtx_tuning, chosen.rtx_cleaning, target.is_some())
+        .filter(|_| able.levels && whole && !is_hdr(video));
+    let frames = if able.frames && whole { chosen.rtx_frames } else { 1 };
+    let plan = Plan {
+        quality,
+        size: target.unwrap_or((video.w as u32, video.h as u32)),
+        frames,
+        model: chosen.rtx_model.min(2),
+    };
+    let mut all = vec![];
+    if plan.quality.is_some() || plan.frames > 1 {
+        all.push(plan.filter());
+    }
+    // The driver steps in while NVIDIA's own levels aren't there.
+    let driver = level == Level::Driver || level != Level::Off && !able.levels;
+    let driver = rtx_filter(video, size, driver, chosen.rtx_hdr && able.hdr);
+    if !driver.is_empty() {
+        all.push(driver);
+    }
+    all.join(",")
+}
+
+impl Player {
+    fn able(&self, status: &rtx::Status) -> Able {
+        let works = |part| rtx::ready() && status.failed(part).is_none();
+        Able { levels: works(Part::Upscaling), frames: works(Part::Frames), hdr: self.hdr_screen() }
+    }
+
+    /// Keeps the filters for NVIDIA cards in line with the video and the window.
+    pub(super) fn enhance(&mut self, s: &State, size: Vec2) {
+        let c = &self.settings;
+        let wanted = c.rtx_upscaling != Level::Off || c.rtx_frames > 1 || c.rtx_hdr;
+        if !(wanted || !self.rtx.is_empty()) || !cfg!(windows) || !s.started {
+            return;
+        }
+        if self.rtx_size.0 != size {
+            self.rtx_size = (size, Instant::now());
+        }
+        // Not while the window is being resized, because each change interrupts the video.
+        if self.rtx_size.1.elapsed() < Duration::from_millis(400) {
+            return;
+        }
+        let filter = filters(&self.settings, &s.video, size, self.able(&rtx::status()));
+        if filter != self.rtx {
+            self.mpv.command(&["vf", "set", &filter]);
+            self.rtx = filter;
+            self.rtx_since = Instant::now();
+        }
+    }
+
+    /// Whether the driver's part of the filters had its time and changed nothing.
+    fn driver_failed(&self, s: &State, part: &str) -> bool {
+        let same = match part {
+            "scale=" => s.picture.w == s.video.w,
+            _ => s.picture.gamma == s.video.gamma,
+        };
+        self.rtx_since.elapsed() > Duration::from_secs(1) && self.rtx.contains(part) && same
+    }
+
+    /// What upscaling does right now, in a few words.
+    fn upscaling_text(&self, s: &State, status: &rtx::Status) -> String {
+        let c = &self.settings;
+        let level = LEVELS.iter().find(|l| l.0 == c.rtx_upscaling).map_or("", |l| l.1);
+        let own = !matches!(c.rtx_upscaling, Level::Off | Level::Driver);
+        let level = if own && !self.able(status).levels { "Driver" } else { level };
+        if c.rtx_upscaling == Level::Off || !s.started {
+            return level.into();
+        }
+        if is_hdr(&s.video) {
+            return "Not for HDR".into();
+        }
+        if self.driver_failed(s, "scale=") {
+            return "Not available".into();
+        }
+        match target(&s.video, self.rtx_size.0) {
+            Some((w, h)) => format!("{level}, {w}×{h}"),
+            None if own && level != "Driver" && c.rtx_cleaning != Cleaning::Nothing => {
+                format!("{level}, {}", name(&CLEANINGS, c.rtx_cleaning).to_lowercase())
+            }
+            None => "Sharp already".into(),
+        }
+    }
+
+    pub(super) fn rtx_rows(&self, menu: Menu, s: &State) -> Vec<MenuRow> {
+        let c = &self.settings;
+        let status = rtx::status();
+        let row = |label: &str, detail: String, selected: bool, action: MenuAction| MenuRow {
+            label: label.into(),
+            detail,
+            selected,
+            action,
+        };
+        let rtx = MenuAction::Rtx;
+        let back = || MenuRow::plain("‹  NVIDIA RTX", MenuAction::Open(Menu::Rtx));
+        let fps: f64 = s.fps.parse().unwrap_or(0.0);
+        let mut rows = vec![];
+        match menu {
+            Menu::RtxUpscaling => {
+                let mut back = back();
+                if let Some((w, h)) = target(&s.video, self.rtx_size.0) {
+                    back.detail = format!("{}×{} to {w}×{h}", s.video.w, s.video.h);
+                }
+                rows.push(back);
+                rows.extend(LEVELS.iter().map(|(level, label, detail)| {
+                    row(label, (*detail).into(), c.rtx_upscaling == *level, rtx(Choice::Level(*level)))
+                }));
+                // Always there, so the rows stay in place, but the driver can't be told.
+                let own = !matches!(c.rtx_upscaling, Level::Off | Level::Driver);
+                let choice = |choice| if own { rtx(choice) } else { MenuAction::Nothing };
+                rows.push(row("Video is", name(&TUNINGS, c.rtx_tuning).into(), false, choice(Choice::Tuning)));
+                let cleaning = name(&CLEANINGS, c.rtx_cleaning).into();
+                rows.push(row("If it fills the window", cleaning, false, choice(Choice::Cleaning)));
+            }
+            Menu::RtxFrames => {
+                rows.push(back());
+                rows.extend(FRAMES.iter().map(|n| {
+                    let (label, new) = (format!("{n}×"), fps * *n as f64);
+                    let detail = match s.display_fps.parse::<f64>() {
+                        _ if *n == 1 || fps <= 0.0 => String::new(),
+                        Ok(screen) if screen > 0.0 && new > screen * 1.02 => {
+                            format!("{}, screen shows {screen:.0}", rate_text(new))
+                        }
+                        _ => rate_text(new),
+                    };
+                    let label = if *n == 1 { "Off" } else { &label };
+                    row(label, detail, c.rtx_frames == *n, rtx(Choice::Frames(*n)))
+                }));
+                let model = MODELS[c.rtx_model.min(2) as usize].into();
+                rows.push(row("Quality", model, false, rtx(Choice::Model)));
+            }
+            Menu::RtxFiles => {
+                rows.push(back());
+                rows.push(MenuRow::plain("This part comes from NVIDIA, under its license", MenuAction::Nothing));
+                rows.push(MenuRow::plain("Read the license", rtx(Choice::License)));
+                let size = rtx::download_size() / 1_000_000;
+                match rtx::fetching() {
+                    _ if rtx::ready() => rows.push(row("Ready to use", String::new(), true, MenuAction::Nothing)),
+                    Fetching::Yes(part) => {
+                        let text = format!("Downloading…  {:.0}%", part * 100.0);
+                        rows.push(MenuRow::plain(text, MenuAction::Nothing));
+                    }
+                    other => {
+                        if let Fetching::Failed(e) = other {
+                            rows.push(MenuRow::plain(e, MenuAction::Nothing));
+                        }
+                        rows.push(MenuRow::plain(format!("Accept and download ({size} MB)"), rtx(Choice::Fetch)));
+                    }
+                }
+            }
+            _ => {
+                let on = c.rtx_upscaling != Level::Off;
+                let text = self.upscaling_text(s, &status);
+                rows.push(row("Upscaling", text, on, MenuAction::Open(Menu::RtxUpscaling)));
+                let on = c.rtx_frames > 1;
+                let text = match () {
+                    () if !on => "Off".into(),
+                    () if !rtx::ready() => "Needs a download".into(),
+                    () if status.failed(Part::Frames).is_some() => "Not available".into(),
+                    () if fps > 0.0 => format!("{}×, {}", c.rtx_frames, rate_text(fps * c.rtx_frames as f64)),
+                    () => format!("{}×", c.rtx_frames),
+                };
+                rows.push(row("Frame generation", text, on, MenuAction::Open(Menu::RtxFrames)));
+                let text = match () {
+                    () if !c.rtx_hdr => "Off",
+                    () if is_hdr(&s.video) => "HDR already",
+                    () if !self.hdr_screen() => "HDR is off in Windows",
+                    () if self.driver_failed(s, "true-hdr") => "Not available",
+                    () => "On",
+                };
+                rows.push(row("RTX HDR", text.into(), c.rtx_hdr, rtx(Choice::Hdr)));
+                let text = if c.rtx_rates { "On" } else { "Off" };
+                rows.push(row("Show frame rates", text.into(), c.rtx_rates, rtx(Choice::Rates)));
+                if let Some(e) = status.failed(Part::Upscaling).or(status.failed(Part::Frames)) {
+                    rows.push(row(e, "Try again".into(), false, rtx(Choice::Retry)));
+                }
+                match rtx::fetching() {
+                    _ if rtx::ready() => {}
+                    Fetching::Yes(part) => {
+                        let text = format!("{:.0}%", part * 100.0);
+                        rows.push(row("Downloading from NVIDIA…", text, false, MenuAction::Open(Menu::RtxFiles)));
+                    }
+                    _ => {
+                        let size = format!("{} MB", rtx::download_size() / 1_000_000);
+                        let label = "Get levels and frame generation";
+                        rows.push(row(label, size, false, MenuAction::Open(Menu::RtxFiles)));
+                    }
+                }
+            }
+        }
+        rows
+    }
+
+    pub(super) fn choose_rtx(&mut self, ctx: &egui::Context, choice: Choice) {
+        let c = &mut self.settings;
+        let mut needs_files = false;
+        match choice {
+            Choice::Level(level) => {
+                c.rtx_upscaling = level;
+                needs_files = !matches!(level, Level::Off | Level::Driver);
+            }
+            Choice::Tuning => c.rtx_tuning = next(TUNINGS.iter().map(|t| t.0), c.rtx_tuning),
+            Choice::Cleaning => c.rtx_cleaning = next(CLEANINGS.iter().map(|t| t.0), c.rtx_cleaning),
+            Choice::Frames(n) => {
+                c.rtx_frames = n;
+                needs_files = n > 1;
+            }
+            Choice::Model => c.rtx_model = next(0..3, c.rtx_model),
+            Choice::Hdr => c.rtx_hdr ^= true,
+            Choice::Rates => c.rtx_rates ^= true,
+            Choice::License => ctx.open_url(egui::OpenUrl::new_tab(rtx::LICENSE)),
+            Choice::Fetch => {
+                let ctx = ctx.clone();
+                rtx::fetch(move || ctx.request_repaint());
+            }
+            Choice::Retry => {
+                rtx::retry();
+                // Else mpv keeps the filter that it has given up on.
+                self.rtx.clear();
+            }
+        }
+        if matches!(choice, Choice::Level(_) | Choice::Frames(_)) {
+            rtx::retry();
+        }
+        if needs_files && !rtx::ready() {
+            self.open_menu(Menu::RtxFiles);
+        }
+    }
+
+    /// The original and the new frame rate, in the corner of the picture.
+    pub(super) fn draw_rates(&self, c: &mut Canvas, s: &State, size: Vec2, k: f32) {
+        if !s.started {
+            return;
+        }
+        let status = rtx::status();
+        let fps: f64 = s.fps.parse().unwrap_or(0.0);
+        let steps = self.settings.rtx_frames;
+        let failed = steps > 1 && (status.failed(Part::Frames).is_some() || !rtx::ready());
+        let on = steps > 1 && self.rtx.contains("vapoursynth") && !failed;
+        let wanted = fps * steps as f64 * s.speed;
+        let measured = status.rate.map(f64::from).filter(|_| !s.paused);
+        let new = match measured {
+            _ if steps > 1 && !rtx::ready() => "Needs a download".into(),
+            _ if failed => "Not available".into(),
+            _ if !on => "Off".into(),
+            Some(rate) => format!("{rate:.1} fps"),
+            None => "…".into(),
+        };
+        let original = if fps > 0.0 { rate_text(fps) } else { "Unknown".into() };
+        let mut note = vec![];
+        if on {
+            note.push(format!("{steps}×"));
+            if status.work > 0.0 {
+                note.push(format!("{:.1} ms per frame", status.work));
+            }
+        }
+        if let Some(screen) = s.display_fps.parse::<f64>().ok().filter(|v| *v > 0.0) {
+            note.push(format!("{screen:.0} Hz screen"));
+        }
+        // A tenth less is more than what measuring gets wrong.
+        let slow = on && measured.is_some_and(|rate| rate < wanted * 0.9);
+        let note = if slow { "Too much for the graphics card".into() } else { note.join("  ·  ") };
+
+        let area = rect(size.x - 28.0 * k - 270.0 * k, 28.0 * k, 270.0 * k, if note.is_empty() { 64.0 } else { 92.0 } * k);
+        c.rect(area, 12.0 * k, PANEL, 0.82);
+        let line = |c: &mut Canvas, y: f32, label: &str, value: &str, colour: u32| {
+            let y = area.min.y + y * k;
+            c.text(pos2(area.min.x + 16.0 * k, y), Align::Left, 14.0 * k, false, WHITE, 0.65, label);
+            c.text(pos2(area.max.x - 16.0 * k, y), Align::Right, 16.0 * k, true, colour, 1.0, value);
+        };
+        line(c, 20.0, "Original", &original, WHITE);
+        line(c, 44.0, "Generated", &new, if on { theme::accent_hex() } else { WHITE });
+        let at = pos2(area.min.x + 16.0 * k, area.min.y + 72.0 * k);
+        c.text(at, Align::Left, 12.0 * k, false, WHITE, if slow { 0.95 } else { 0.55 }, &note);
+    }
+
+    /// For the technical details.
+    pub(super) fn rtx_text(&self, s: &State) -> String {
+        let (p, v) = (&s.picture, &s.video);
+        if self.rtx.is_empty() {
+            return "Off".into();
+        }
+        let mut parts = vec![];
+        if p.w != v.w {
+            parts.push(format!("{}×{}", p.w, p.h));
+        }
+        if self.settings.rtx_frames > 1 && self.rtx.contains("vapoursynth") {
+            parts.push(format!("{}× frames", self.settings.rtx_frames));
+        }
+        if p.gamma != v.gamma {
+            parts.push("HDR".into());
+        }
+        if parts.is_empty() && !self.rtx.contains("vapoursynth") {
+            return "Not available".into();
+        }
+        if parts.is_empty() { "On".into() } else { parts.join("  ") }
+    }
+}
+
+/// mpv's filter that has the driver scale the video up to `size` and turn it into HDR.
+fn rtx_filter(video: &VideoParams, size: Vec2, upscale: bool, hdr: bool) -> String {
+    // HDR and Dolby Vision keep their own colours, which the driver would change.
+    if video.w <= 0 || video.h <= 0 || is_hdr(video) {
+        return String::new();
+    }
+    let fit = (size.x / video.w as f32).min(size.y / video.h as f32);
+    // In steps, so small changes of the window don't matter.
+    let scale = (fit * 10.0 - 0.1).ceil().min(40.0) / 10.0;
+    let mut options = vec![];
+    if upscale && scale > 1.0 {
+        options.push(format!("scale={scale}:scaling-mode=nvidia"));
+    }
+    if hdr {
+        options.push("nvidia-true-hdr=yes".into());
+    }
+    if options.is_empty() { String::new() } else { format!("d3d11vpp={}", options.join(":")) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn video(w: i64, h: i64, gamma: &str) -> VideoParams {
+        VideoParams { w, h, gamma: Some(gamma.into()), ..Default::default() }
+    }
+
+    #[test]
+    fn rtx_only_touches_video_it_can_improve() {
+        let (full_hd, screen) = (video(1920, 1080, "bt.1886"), vec2(3840.0, 2160.0));
+        assert_eq!(rtx_filter(&full_hd, screen, true, false), "d3d11vpp=scale=2:scaling-mode=nvidia");
+        assert_eq!(
+            rtx_filter(&full_hd, vec2(2560.0, 1440.0), true, true),
+            "d3d11vpp=scale=1.4:scaling-mode=nvidia:nvidia-true-hdr=yes"
+        );
+        assert_eq!(rtx_filter(&full_hd, vec2(1920.0, 1080.0), true, false), "");
+        assert_eq!(rtx_filter(&full_hd, vec2(1280.0, 720.0), true, true), "d3d11vpp=nvidia-true-hdr=yes");
+        assert_eq!(rtx_filter(&video(1920, 1080, "pq"), screen, true, true), "");
+    }
+
+    #[test]
+    fn filters_follow_the_choice_and_what_is_possible() {
+        let screen = vec2(3840.0, 2160.0);
+        let all = Able { levels: true, frames: true, hdr: true };
+        let none = Able { levels: false, frames: false, hdr: false };
+        let full_hd = video(1920, 1080, "bt.1886");
+        let mut c = Settings { rtx_upscaling: Level::High, rtx_frames: 4, rtx_hdr: true, ..Default::default() };
+        let of = |c: &Settings, v: &VideoParams, able| filters(c, v, screen, able);
+        assert_eq!(
+            of(&c, &full_hd, all),
+            "vapoursynth=file=rtx:buffered-frames=1:concurrent-frames=6:user-data=3.3840.2160.4.1,\
+             d3d11vpp=nvidia-true-hdr=yes"
+        );
+        // Without NVIDIA's files, the driver does what it can.
+        assert_eq!(of(&c, &full_hd, none), "d3d11vpp=scale=2:scaling-mode=nvidia");
+        // HDR is only given more frames.
+        assert!(of(&c, &video(1920, 1080, "pq"), all).ends_with("user-data=-1.1920.1080.4.1"));
+        assert_eq!(of(&c, &video(1919, 1080, "pq"), all), "");
+        // Nothing to enlarge.
+        let uhd = video(3840, 2160, "bt.1886");
+        (c.rtx_frames, c.rtx_hdr) = (1, false);
+        assert_eq!(of(&c, &uhd, all), "");
+        c.rtx_cleaning = Cleaning::Denoise;
+        assert!(of(&c, &uhd, all).ends_with("user-data=10.3840.2160.1.1"));
+    }
+
+    #[test]
+    fn choices_go_round() {
+        assert_eq!(next(0..3, 0), 1);
+        assert_eq!(next(0..3, 2), 0);
+        assert_eq!(rate_text(23.976024), "23.98 fps");
+        assert_eq!(rate_text(60.0), "60 fps");
+    }
+}

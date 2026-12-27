@@ -168,6 +168,8 @@ pub struct State {
     pub audio_out: String,
     pub dropped: String,
     pub fps: String,
+    /// Of the screen.
+    pub display_fps: String,
 }
 
 struct Ctx {
@@ -191,7 +193,7 @@ pub struct Mpv {
 /// Observed properties whose changes need a redraw.
 const FLAGS: [&str; 3] = ["pause", "paused-for-cache", "seeking"];
 const NUMBERS: [&str; 4] = ["time-pos", "duration", "demuxer-cache-time", "speed"];
-const STRINGS: [&str; 9] = [
+const STRINGS: [&str; 10] = [
     "track-list",
     "video-params",
     "video-out-params",
@@ -201,6 +203,7 @@ const STRINGS: [&str; 9] = [
     "audio-out-params",
     "frame-drop-count",
     "container-fps",
+    "display-fps",
 ];
 
 fn cstr(s: &str) -> CString {
@@ -279,8 +282,8 @@ impl Mpv {
     pub fn load(&self, url: &str, options: &[(&str, &str)]) {
         {
             let mut s = self.state();
-            let (loaded, speed) = (s.loaded, s.speed);
-            *s = State { loaded, speed, ..Default::default() };
+            let (loaded, speed, display_fps) = (s.loaded, s.speed, std::mem::take(&mut s.display_fps));
+            *s = State { loaded, speed, display_fps, ..Default::default() };
         }
         let options: Vec<String> = options.iter().map(|(k, v)| format!("{k}={v}")).collect();
         let options = options.join(",");
@@ -387,6 +390,7 @@ fn event_loop(api: &Api, ctx: Arc<Ctx>, state: &Mutex<State>, egui: &egui::Conte
                     *ctx.closed.write().unwrap() = true;
                     state.lock().unwrap().ended = Some(Ended::Failed("The player closed".into()));
                     (api.terminate_destroy)(ctx.handle);
+                    crate::rtx::release();
                     egui.request_repaint();
                     return;
                 }
@@ -457,6 +461,7 @@ unsafe fn apply_property(prop: &EventProperty, s: &mut State) -> bool {
                     "audio-out-params" => s.audio_out = v,
                     "frame-drop-count" => s.dropped = v,
                     "container-fps" => s.fps = v,
+                    "display-fps" => s.display_fps = v,
                     _ => {}
                 }
                 name == "track-list"

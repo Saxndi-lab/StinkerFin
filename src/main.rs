@@ -11,6 +11,7 @@ mod images;
 mod mpv;
 mod offline;
 mod player;
+mod rtx;
 mod seerr;
 mod syncplay;
 mod tasks;
@@ -26,6 +27,7 @@ pub const MIN_SIZE: [f32; 2] = [640.0, 480.0];
 const RENDERER: &str = "STINKERFIN_RENDERER";
 
 fn main() {
+    rtx::init();
     mpv::preload();
     let compatible = std::env::var(RENDERER).is_ok_and(|v| v == "opengl");
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
