@@ -83,6 +83,8 @@ pub struct Settings {
     pub rtx_hdr: bool,
     /// Shows the original and the new frame rate over the picture.
     pub rtx_rates: bool,
+    /// Whether to start in couch mode.
+    pub couch: bool,
     pub audio_passthrough: bool,
     pub audio_exclusive: bool,
     pub autoplay_next: bool,
@@ -129,6 +131,7 @@ impl Default for Settings {
             rtx_model: 1,
             rtx_hdr: false,
             rtx_rates: false,
+            couch: false,
             audio_passthrough: false,
             audio_exclusive: false,
             autoplay_next: true,
@@ -197,15 +200,28 @@ pub fn data_dir() -> PathBuf {
 
 impl Config {
     pub fn load() -> Self {
-        let mut cfg: Config = std::fs::read(data_dir().join("config.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let mut cfg = std::fs::read(data_dir().join("config.json")).map(|b| Self::read(&b)).unwrap_or_default();
         if cfg.device_id.is_empty() {
             cfg.device_id = random_id();
             cfg.save();
         }
         cfg
+    }
+
+    /// Leaves out settings that another version of the app wrote in another way, so they
+    /// don't cost the others and the sign-in.
+    fn read(json: &[u8]) -> Self {
+        if let Ok(cfg) = serde_json::from_slice(json) {
+            return cfg;
+        }
+        let mut all: serde_json::Value = serde_json::from_slice(json).unwrap_or_default();
+        if let Some(settings) = all.get_mut("settings").and_then(|s| s.as_object_mut()) {
+            settings.retain(|name, value| {
+                let alone = serde_json::json!({ name: value });
+                serde_json::from_value::<Settings>(alone).is_ok()
+            });
+        }
+        serde_json::from_value(all).unwrap_or_default()
     }
 
     pub fn save(&self) {
@@ -321,6 +337,15 @@ mod secret {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_unreadable_setting_does_not_cost_the_rest() {
+        let json = br#"{"device_id": "me", "settings": {"volume": "loud", "omdb_key": "abc", "later": 1}}"#;
+        let cfg = Config::read(json);
+        assert_eq!((cfg.device_id.as_str(), cfg.settings.omdb_key.as_str()), ("me", "abc"));
+        assert_eq!(cfg.settings.volume, Settings::default().volume);
+        assert_eq!(Config::read(b"broken").device_id, "");
+    }
 
     #[test]
     fn settings_keep_keys_out_of_sight_and_accept_older_files() {

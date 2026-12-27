@@ -196,7 +196,7 @@ struct Progress {
 static PROGRESS: Mutex<Progress> =
     Mutex::new(Progress { plan: None, faults: vec![], times: VecDeque::new(), work: 0.0 });
 
-const MEASURED: Duration = Duration::from_secs(2);
+const MEASURED: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
@@ -219,7 +219,7 @@ pub fn status() -> Status {
     let recent: Vec<_> = p.times.iter().filter(|t| t.elapsed() < MEASURED).collect();
     let rate = match recent[..] {
         // A few frames say nothing yet.
-        [first, .., last] if last.duration_since(*first) > MEASURED / 4 => {
+        [first, .., last] if last.duration_since(*first) > MEASURED / 8 => {
             Some((recent.len() - 1) as f32 / last.duration_since(*first).as_secs_f32())
         }
         _ => None,

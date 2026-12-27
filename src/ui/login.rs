@@ -38,6 +38,7 @@ pub struct Login {
     quick: Option<Quick>,
     error: Option<String>,
     focus_next: bool,
+    focus_password: bool,
 }
 
 impl Login {
@@ -54,12 +55,18 @@ impl Login {
             quick: None,
             error: None,
             focus_next: true,
+            focus_password: false,
         }
     }
 
     pub fn with_error(mut self, error: String) -> Self {
         self.error = Some(error);
         self
+    }
+
+    /// Which part is shown: 0 for the server, 1 for signing in.
+    pub fn step(&self) -> u64 {
+        self.server.is_some() as u64
     }
 
     fn connect(&mut self, ctx: &egui::Context) {
@@ -142,6 +149,9 @@ impl Login {
             self.focus_next = false;
             r.request_focus();
         }
+        if which == 2 && std::mem::take(&mut self.focus_password) {
+            r.request_focus();
+        }
         r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
     }
 
@@ -183,7 +193,11 @@ impl Login {
             let text = "This connection isn't encrypted. Others on the way could read your password.";
             ui.colored_label(theme::WARN, text);
         }
-        let mut go = self.field(ui, 1, "User name");
+        let named = self.field(ui, 1, "User name");
+        if named && self.password.is_empty() {
+            self.focus_password = true;
+        }
+        let mut go = named && !self.password.is_empty();
         go |= self.field(ui, 2, "Password");
         let busy = self.login.is_loading();
         ui.add_enabled_ui(!busy && !self.user.is_empty(), |ui| {

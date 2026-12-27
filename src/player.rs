@@ -16,6 +16,7 @@ use crate::api::{
     ticks_to_secs,
 };
 use crate::ass::{Align, Canvas, WHITE, ellipsize, rect};
+use crate::couch::Couch;
 use crate::cast::{self, Device};
 use crate::config::Settings;
 use crate::discord::Presence;
@@ -122,6 +123,8 @@ enum Menu {
     /// Subtitles on the internet.
     FindSubtitles,
     Languages,
+    /// Everything there is, for those without a keyboard or a mouse.
+    All,
     Rtx,
     RtxUpscaling,
     RtxFrames,
@@ -205,6 +208,12 @@ pub struct Player {
     adding: Load<(MediaSource, i64)>,
 
     // Controls
+    /// Full screen is where the app stays, and whether there is a mouse.
+    couch: bool,
+    without_mouse: bool,
+    by_gamepad: bool,
+    /// The menu just opened, for the one row that is chosen without a mouse.
+    pick_row: bool,
     /// The filters for NVIDIA cards that are in use, and since when the picture has had its size.
     rtx: String,
     rtx_since: Instant,
@@ -496,6 +505,10 @@ impl Player {
             menu_row: None,
             menu_enter: false,
             menu_step: 0.0,
+            couch: false,
+            without_mouse: false,
+            by_gamepad: false,
+            pick_row: false,
             show_stats: false,
             last_activity: ctx.input(|i| i.time),
             last_pointer: None,
@@ -1005,6 +1018,8 @@ enum MenuAction {
     Rtx(rtx_menu::Choice),
     Device(Box<Device>),
     Open(Menu),
+    Next,
+    Stats,
     FindSubtitles,
     AddSubtitles(String),
     Language(&'static str),
@@ -1134,6 +1149,16 @@ impl Player {
         if self.mini.is_some() { self.leave_mini(ctx) } else { self.enter_mini(ctx) }
     }
 
+    /// Whether the app is in couch mode, and what is used instead of the mouse.
+    pub fn set_couch(&mut self, couch: &Couch) {
+        (self.couch, self.without_mouse, self.by_gamepad) = (couch.on, couch.is_leading(), couch.by_gamepad());
+    }
+
+    /// Whether this is an intro or something else that can be skipped.
+    pub fn can_skip(&self) -> bool {
+        self.skip_button(&self.mpv.state(), Vec2::ZERO, 1.0).is_some()
+    }
+
     fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
         self.leave_mini(ctx);
         if !self.fullscreen {
@@ -1210,18 +1235,21 @@ impl Player {
                 Key::C => self.toggle_menu(Menu::Subtitles),
                 Key::Q => self.toggle_menu(Menu::Quality),
                 Key::R if cfg!(windows) => self.toggle_menu(Menu::Rtx),
+                Key::O if self.mini.is_none() => self.toggle_menu(Menu::All),
                 Key::N => {
                     self.play_next(ctx);
                 }
                 Key::S => {
-                    let time = self.mpv.state().time;
-                    if let Some((_, end)) = self.active_segment(time) {
-                        self.seek_to(end);
+                    let s = self.mpv.state().clone();
+                    match self.skip_button(&s, Vec2::ZERO, 1.0) {
+                        Some((_, _, Some(end))) => self.seek_to(end),
+                        Some(_) => drop(self.play_next(ctx)),
+                        None => {}
                     }
                 }
                 Key::Escape | Key::Backspace if self.menu.is_some() => self.close_menu(),
                 Key::Escape if self.mini.is_some() => self.leave_mini(ctx),
-                Key::Escape if self.fullscreen => self.toggle_fullscreen(ctx),
+                Key::Escape if self.fullscreen && !self.couch => self.toggle_fullscreen(ctx),
                 Key::Escape | Key::Backspace | Key::BrowserBack => self.wants_close = true,
                 _ => show = false,
             }
@@ -1247,6 +1275,7 @@ impl Player {
     fn open_menu(&mut self, menu: Menu) {
         self.menu = Some(menu);
         self.menu_scroll = 0;
+        self.pick_row = self.without_mouse || self.menu_row.is_some();
         self.menu_row = None;
     }
 
@@ -1841,6 +1870,22 @@ impl Player {
                     action: MenuAction::Quality(rate),
                 })
                 .collect(),
+            Menu::All => {
+                let open = |label: &str, menu| MenuRow::plain(label, MenuAction::Open(menu));
+                let mut rows = vec![open("Subtitles", Menu::Subtitles), open("Sound", Menu::Audio)];
+                rows.push(open("Quality", Menu::Quality));
+                if cfg!(windows) {
+                    rows.push(open("NVIDIA RTX", Menu::Rtx));
+                }
+                if self.group.is_none() {
+                    rows.push(open("Speed", Menu::Speed));
+                }
+                if self.has_next() {
+                    rows.push(MenuRow::plain("Next", MenuAction::Next));
+                }
+                rows.push(MenuRow::plain("Technical details", MenuAction::Stats));
+                rows
+            }
             Menu::Rtx | Menu::RtxUpscaling | Menu::RtxFrames | Menu::RtxFiles => self.rtx_rows(menu, s),
             Menu::Devices => self
                 .devices
@@ -1985,6 +2030,7 @@ impl Player {
             Menu::Audio | Menu::Subtitles => 400.0,
             Menu::FindSubtitles => 560.0,
             Menu::Languages => 230.0,
+            Menu::All => 300.0,
         } * k;
         let height = (rows as f32 * Self::MENU_ROW + 16.0) * k;
         rect(size.x - 28.0 * k - width, bottom - height, width, height)
@@ -2013,6 +2059,9 @@ impl Player {
             self.menu_scroll += 1;
         }
         let (enter, step) = (std::mem::take(&mut self.menu_enter), std::mem::take(&mut self.menu_step));
+        if std::mem::take(&mut self.pick_row) {
+            self.menu_row = Some(rows.iter().position(|r| r.selected).unwrap_or(0));
+        }
         if let Some(row) = &mut self.menu_row {
             *row = (*row).min(rows.len().saturating_sub(1));
             self.menu_scroll = self.menu_scroll.clamp((*row + 1).saturating_sub(visible), *row);
@@ -2097,6 +2146,10 @@ impl Player {
                 MenuAction::Rtx(choice) => self.choose_rtx(ctx, choice),
                 MenuAction::Device(device) => self.cast_to = Some(*device),
                 MenuAction::Open(menu) => self.open_menu(menu),
+                MenuAction::Next => {
+                    self.play_next(ctx);
+                }
+                MenuAction::Stats => self.show_stats ^= true,
                 MenuAction::FindSubtitles => self.find_subtitles(ctx),
                 MenuAction::Language(code) => {
                     self.settings.subtitle_language = code.into();
@@ -2143,8 +2196,9 @@ impl Player {
     ) {
         let Some((r, label, target)) = self.skip_button(s, size, k) else { return };
         let hover = ptr.over(r);
+        let text = if self.by_gamepad { format!("{label}  (Y)") } else { label.into() };
         c.rect(r, 10.0 * k, WHITE, if hover { 1.0 } else { 0.9 });
-        c.text(r.center(), Align::Center, 15.0 * k, true, 0x111319, 1.0, label);
+        c.text(r.center(), Align::Center, 15.0 * k, true, 0x111319, 1.0, &text);
         if hover && ptr.clicked {
             match target {
                 Some(end) => self.seek_to(end),

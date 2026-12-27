@@ -1,6 +1,6 @@
 [package]
 name = "stinkerfin"
-version = "0.3.2"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-or-later"
@@ -25,6 +25,7 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 ureq = { version = "3", features = ["json", "platform-verifier"] }
 
 [target.'cfg(windows)'.dependencies]
+gilrs = "0.11"
 windows-sys = { version = "0.61", features = [
     "Win32_Devices_Display",
     "Win32_Foundation",

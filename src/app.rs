@@ -10,6 +10,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use crate::api::{Client, unreachable, Item, TrackChoice};
 use crate::cast::{self, Cast};
 use crate::config::Config;
+use crate::couch::{self, Couch};
 use crate::discord::Discord;
 use crate::images::Images;
 use crate::offline::Offline;
@@ -80,6 +81,7 @@ pub struct App {
     discord: Discord,
     seerr: Load<Arc<Seerr>>,
     updates: Updater,
+    couch: Couch,
     window: i64,
     toast: Option<(String, f64)>,
 }
@@ -208,9 +210,13 @@ impl App {
             discord,
             seerr: Load::default(),
             updates: Updater::default(),
+            couch: Couch::new(ctx),
             window: native_window(cc),
             toast: None,
         };
+        if app.config.settings.couch {
+            app.couch.switch(ctx);
+        }
         app.resume_session(ctx);
         app
     }
@@ -409,7 +415,7 @@ impl App {
                     || i.key_pressed(Key::BrowserBack)
                     || i.key_pressed(Key::Escape)
                     || (!typing && i.key_pressed(Key::Backspace)),
-                i.modifiers.command && i.key_pressed(Key::F),
+                i.modifiers.command && i.key_pressed(Key::F) || i.key_pressed(Key::F3),
                 i.key_pressed(Key::F5),
             )
         });
@@ -425,7 +431,7 @@ impl App {
             main.refresh(&ctx);
         }
 
-        let update = sidebar(ui, main, self.config.settings.has_seerr(), &self.updates);
+        let (update, leave) = sidebar(ui, main, self.config.settings.has_seerr(), &self.updates, self.couch.on);
 
         let mut cx = Cx {
             client: &main.client,
@@ -445,6 +451,7 @@ impl App {
         let mut go_back = false;
         egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(theme::bg())).show(ui, |ui| {
             let area = ui.max_rect();
+            self.couch.set_content(area);
             let Some((id, page)) = main.stack.last_mut() else { return };
             let has_back = matches!(page, Page::Detail(_) | Page::Person(_) | Page::Title(_)) || deep;
             ui.push_id(*id, |ui| match page {
@@ -464,7 +471,9 @@ impl App {
             if has_back {
                 let at = Rect::from_min_size(area.min + vec2(24.0, 18.0), vec2(40.0, 40.0));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
-                    go_back = icon_button(ui, icon::ARROW_LEFT, "Back", 40.0).clicked();
+                    let back = icon_button(ui, icon::ARROW_LEFT, "Back", 40.0);
+                    couch::is_back(&back);
+                    go_back = back.clicked();
                 });
             }
         });
@@ -482,6 +491,18 @@ impl App {
         }
         if let Some(e) = failed {
             self.show_toast(&ctx, e);
+        }
+        match leave {
+            Some(Leave::Couch) => self.switch_couch(&ctx),
+            Some(Leave::App) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            None => {}
+        }
+    }
+
+    fn switch_couch(&mut self, ctx: &egui::Context) {
+        self.couch.switch(ctx);
+        if self.couch.on {
+            self.show_toast(ctx, "Couch mode. Press F10 or Start on the gamepad to leave.".into());
         }
     }
 
@@ -585,9 +606,23 @@ fn view_icon(view: &Item) -> &'static str {
     }
 }
 
-/// Returns whether the update was chosen.
-fn sidebar(ui: &mut Ui, main: &mut SignedIn, has_seerr: bool, updates: &Updater) -> bool {
+/// What the sidebar offers besides pages.
+enum Leave {
+    /// Or enter it.
+    Couch,
+    App,
+}
+
+/// Returns whether the update was chosen, and whether to leave.
+fn sidebar(
+    ui: &mut Ui,
+    main: &mut SignedIn,
+    has_seerr: bool,
+    updates: &Updater,
+    couch: bool,
+) -> (bool, Option<Leave>) {
     let mut update = false;
+    let mut leave = None;
     let compact = ui.available_width() < 980.0;
     let width = if compact { 68.0 } else { 212.0 };
     let frame = egui::Frame::new().fill(theme::sidebar()).inner_margin(egui::Margin::symmetric(10, 16));
@@ -635,7 +670,7 @@ fn sidebar(ui: &mut Ui, main: &mut SignedIn, has_seerr: bool, updates: &Updater)
             }
             ui.add_space(14.0);
             let settings_on = matches!(current, Page::Settings);
-            let below = if updates.available().is_some() { 190.0 } else { 144.0 };
+            let below = 190.0 + 46.0 * (updates.available().is_some() as u8 + couch as u8) as f32;
             let room = (ui.available_height() - below).max(60.0);
             egui::ScrollArea::vertical().max_height(room).auto_shrink([false, false]).show(ui, |ui| {
                 for view in main.views() {
@@ -660,20 +695,30 @@ fn sidebar(ui: &mut Ui, main: &mut SignedIn, has_seerr: bool, updates: &Updater)
             if nav(ui, icon::SCREENCAST, "Cast to device", on, compact) {
                 go = Some(Page::Devices(Box::default()));
             }
+            if nav(ui, icon::GAME_CONTROLLER, if couch { "Leave couch mode" } else { "Couch mode" }, false, compact) {
+                leave = Some(Leave::Couch);
+            }
             if nav(ui, icon::GEAR, "Settings", settings_on, compact) {
                 go = Some(Page::Settings);
+            }
+            // There is no window frame with a button for it.
+            if couch && nav(ui, icon::POWER, "Quit", false, compact) {
+                leave = Some(Leave::App);
             }
             if let Some(page) = go {
                 main.go(page);
             }
         },
     );
-    update
+    (update, leave)
 }
 
 fn nav(ui: &mut Ui, glyph: &str, label: &str, on: bool, compact: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
+    if on {
+        couch::is_open_page(&response);
+    }
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.has_focus(), 0.1);
     let fill = if on { theme::surface_hover() } else { theme::surface().gamma_multiply(hover) };
     ui.painter().rect_filled(rect, 10.0, fill);
@@ -692,6 +737,10 @@ fn nav(ui: &mut Ui, glyph: &str, label: &str, on: bool, compact: bool) -> bool {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.couch.input(ctx, raw, self.player.as_ref().map(Player::can_skip));
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let outcome = match &mut self.player {
             Some(p) => p.tick(ctx),
@@ -741,10 +790,21 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.couch.scale(&ctx);
         if let Some(p) = &mut self.player {
+            p.set_couch(&self.couch);
             p.ui(ui);
             return;
         }
+        if self.couch.take_toggle() || ctx.input(|i| i.key_pressed(Key::F10)) {
+            self.switch_couch(&ctx);
+        }
+        let page = match &self.screen {
+            Screen::Main(main) => main.stack.last().map_or(0, |p| p.0),
+            // One for the server, and one for signing in.
+            Screen::Login(login) => u64::MAX / 2 + login.step(),
+        };
+        self.couch.begin(&ctx, page);
         self.images.begin_frame(&ctx);
         if ctx.input(|i| i.key_pressed(Key::F11)) {
             let on = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
@@ -761,6 +821,7 @@ impl eframe::App for App {
             Screen::Main(_) => self.main_ui(ui),
         }
         self.draw_toast(&ctx);
+        self.couch.end(&ctx);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

@@ -13,6 +13,7 @@ use super::widgets::{
 };
 use super::{Action, Cx, look, requests};
 use crate::api::{Client, Ideas, Item, ItemList, LibraryQuery, SortBy, unreachable};
+use crate::couch;
 use crate::config::Banner;
 use crate::player::format_time;
 use crate::seerr::{Availability, Title};
@@ -224,7 +225,10 @@ impl Home {
             .align(egui::RectAlign::BOTTOM_END)
             .frame(egui::Frame::popup(ui.style()).inner_margin(18))
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| look::panel(ui, look, rows));
+            .show(|ui| {
+                couch::stays_open(ui.ctx());
+                look::panel(ui, look, rows);
+            });
         self.unsaved |= *look != before;
         // Picking a colour changes it many times a second.
         if self.unsaved && !ui.input(|i| i.pointer.any_down()) {
@@ -314,10 +318,10 @@ fn pager(ui: &mut Ui, right: egui::Pos2, room: f32, shown: usize, count: usize) 
             }
             ui.add_space(8.0);
             for n in 0..dots {
-                let (dot, response) = ui.allocate_exact_size(vec2(DOT, 24.0), egui::Sense::click());
+                let (dot, response) = ui.allocate_exact_size(vec2(DOT, 24.0), egui::Sense::CLICK);
                 let label = format!("Suggestion {} of {count}", n + 1);
                 response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, n == shown, &label));
-                let lit = response.hovered() || response.has_focus();
+                let lit = response.hovered();
                 let color = if n == shown { theme::accent() } else { theme::TEXT.gamma_multiply(if lit { 0.9 } else { 0.4 }) };
                 ui.painter().circle_filled(dot.center(), if n == shown || lit { 4.5 } else { 3.5 }, color);
                 if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -435,7 +439,10 @@ impl Library {
             if let Some(n) = self.total {
                 ui.label(egui::RichText::new(n.to_string()).font(font(16.0, Weight::Medium)).color(theme::MUTED));
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // With an id of their own, they are still the same without the number before them.
+            let filters = egui::UiBuilder::new().id_salt("filters");
+            let filters = filters.layout(egui::Layout::right_to_left(egui::Align::Center));
+            ui.scope_builder(filters, |ui| {
                 ui.add_space(PAGE_MARGIN);
                 egui::ComboBox::from_id_salt("sort")
                     .selected_text(self.query.sort.label())

@@ -445,6 +445,7 @@ impl Detail {
                     });
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &p.name));
                     cover_image(ui, cx, face, image.as_ref(), 50, icon::USER);
+                    crate::couch::has_outline(&response);
                     let active = response.hovered() || response.has_focus();
                     if active {
                         ui.painter().circle_stroke(face.center(), 50.0, egui::Stroke::new(2.0, theme::accent()));

@@ -4,11 +4,13 @@ A fast, native [Jellyfin](https://jellyfin.org) client for Windows 11, written i
 
 - **Plays the original file.** Video goes through libmpv with FFmpeg, so HEVC, AV1, VP9, H.264, MPEG-2, VC-1, Dolby and DTS audio, and ASS, PGS and SRT subtitles play without the server converting them. If a file won't open, the app asks the server to convert it.
 - **Hardware decoding, HDR and Dolby Vision** through mpv's Direct3D 11 output.
-- **NVIDIA RTX.** The quality menu in the player has switches for RTX upscaling, which sharpens video smaller than the window, and RTX HDR, which turns normal video into HDR when HDR is on in Windows. They need an RTX card, and may have to be turned on in the NVIDIA app too, under System > Video. Video that is HDR already stays as it is.
+- **NVIDIA RTX.** Upscaling at named levels, frame generation up to 6x, and RTX HDR, in the player's own RTX menu. See [NVIDIA RTX](#nvidia-rtx).
+- **Couch mode** for a TV and a gamepad. See [Couch mode](#couch-mode).
+- **Downloads for offline use**, with progress that goes back to the server later.
 - **Light on resources.** The interface is drawn by the graphics card, only redraws when something changes, and lays out only what is on screen.
 - Continue watching, next up, resume, favorites, search, filters, seasons and episodes, collections, music albums, seek previews, chapters, audio and subtitle choice before playing, skip intro and credits, automatic next episode, Discord status, requests through Seerr with a page that shows how far downloads are, casting to other devices, SyncPlay, a home page you can arrange and color, actor pages, IMDb and Rotten Tomatoes scores, Quick Connect, and server discovery.
 
-Not supported yet: live TV, photos, books, and downloads for offline use.
+Not supported yet: live TV, photos, and books.
 
 ## Keyboard
 
@@ -19,12 +21,46 @@ Not supported yet: live TV, photos, books, and downloads for offline use.
 | ↑ ↓, M | Volume, mute |
 | F, F11 | Full screen |
 | P | Mini player that stays above other windows |
-| A, C, Q | Audio, subtitle and quality menus. ↑ ↓ and Enter pick from an open menu |
+| A, C, Q, R | Audio, subtitle, quality and RTX menus. ↑ ↓ and Enter pick from an open menu |
+| O | A menu that leads to all the others |
 | S, N | Skip intro, next episode |
 | Z, X | Show subtitles earlier or later |
 | I | Playback details |
 | Esc | Close menu, leave full screen, stop |
 | Ctrl+F, F5 | Search, reload (while browsing) |
+| F10 | Couch mode (while browsing) |
+
+## Couch mode
+
+F10, "Couch mode" in the sidebar, or Start on a gamepad makes everything larger and fills the screen. Settings can start the app this way. Everything works with a gamepad, or with the arrow keys, Enter and Esc of a keyboard or remote control. The gamepad also works outside of couch mode.
+
+| Gamepad | While browsing | In the player |
+|---|---|---|
+| D-pad, left stick | Move around | Skip 10 s, volume, move in menus |
+| A | Open | Pause or play, choose |
+| B | Back | Close the menu, stop |
+| X | More for a title: play, watched, favorite, download | Subtitles |
+| Y | Search | Skip intro or go to the next episode when offered, else audio |
+| LB, RB | Three lines up or down | Skip 30 s |
+| Start | Couch mode on or off | Menu with everything else |
+| Select | | RTX menu |
+
+A on a text field opens a keyboard on the screen.
+
+## NVIDIA RTX
+
+"RTX" in the player (or R) opens a menu with:
+
+- **Upscaling**, for video smaller than the window. "Driver" uses the driver's own filter at the level set in the NVIDIA app, under System > Video. Low, Medium, High and Ultra are NVIDIA's quality levels, from fastest to most detailed. "Video is" picks the model for the kind of video, and "If it fills the window" can remove noise or sharpen when there is nothing to enlarge. Video in HDR is not upscaled.
+- **Frame generation** at 2x, 4x or 6x, for RTX 40 and 50 cards. 24 frames a second become 48, 96 or 144. Frames beyond what the screen shows in a second are lost, and the menu says so.
+- **RTX HDR**, which turns normal video into HDR while HDR is on in Windows.
+- **Show frame rates**, a small display with the original frame rate and the measured new one.
+
+The levels and frame generation need a part of NVIDIA's Video Effects SDK (236 MB) and driver 570.65 or later. The app downloads it from NVIDIA once you accept NVIDIA's license in the menu, checks it, and keeps it in `%LOCALAPPDATA%\StinkerFin\nvidia`. Until then, the driver's filter steps in. If something doesn't work on your card, the menu says why, and the rest goes on.
+
+## Offline use
+
+The download button on a page, or in the menu of a title, keeps the original file on this PC. "On this PC" in the sidebar lists what is there, and plays it without the server. What you watch is reported once the server can be reached again.
 
 ## Home page
 
@@ -103,6 +139,9 @@ packaging/build.sh      # writes dist/StinkerFin-Setup-<version>.exe
 | `src/api.rs` | Jellyfin HTTP client, data model, device profile |
 | `src/mpv.rs` | libmpv bindings and event thread |
 | `src/player.rs` | Playback session, controls, progress reports |
+| `src/rtx/` | RTX levels and frame generation: a filter in mpv that runs NVIDIA's libraries |
+| `src/couch.rs`, `src/pad.rs` | Couch mode, on-screen keyboard, gamepads |
+| `src/offline.rs` | Videos on this PC, and progress for the server |
 | `src/ass.rs` | Draws the controls as vector shapes inside mpv |
 | `src/discord.rs` | Discord status over the local pipe |
 | `src/seerr.rs` | Seerr HTTP client for requests |
@@ -111,14 +150,19 @@ packaging/build.sh      # writes dist/StinkerFin-Setup-<version>.exe
 | `src/web.rs` | Scores and biographies from public websites |
 | `src/images.rs` | Artwork loading, disk cache, texture budget |
 | `src/app.rs`, `src/ui/` | Navigation and pages |
+| `tools/nvidia-standin.c` | Stands in for NVIDIA's libraries, for testing without a card |
 
 mpv renders into a child window of the app and also draws the controls. That keeps Direct3D 11, HDR and zero-copy decoding available, which mpv's embedding API for other renderers does not offer.
+
+mpv has a filter for VapourSynth scripts. The app exports the few functions that filter needs and poses as VapourSynth, so frames pass through `src/rtx/` without VapourSynth or Python being installed.
 
 ## Troubleshooting
 
 - `STINKERFIN_RENDERER=opengl` draws the interface with OpenGL instead of Direct3D 12. The app also switches by itself when Direct3D 12 isn't available.
 - `STINKERFIN_MPV_LOG=<file>` writes a player log. **It contains your access token**, so remove that before sharing it.
 - `STINKERFIN_MPV_OPTIONS="hwdec=no;vo=gpu"` overrides mpv options.
+- `STINKERFIN_NVIDIA=<folder>` loads NVIDIA's libraries, or the stand-in, from there.
+- `STINKERFIN_PAD=<file>` reads gamepad buttons from words added to a file, such as `Down A`.
 
 Settings are in `%LOCALAPPDATA%\StinkerFin`. The access token and keys are encrypted for your Windows account.
 

@@ -3,6 +3,7 @@ use egui::{ScrollArea, Ui};
 use super::theme::{self, Weight, font};
 use super::widgets::{PAGE_MARGIN, section_title, switch};
 use super::{Action, Cx};
+use crate::couch;
 use crate::discord::{Status, is_app_id};
 
 pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str) {
@@ -49,12 +50,19 @@ pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str) {
                     "Continues with the next episode or track when one ends.",
                 );
                 setting(ui, "Subtitle size", "Applies to text subtitles.", |ui| {
-                    ui.add(
-                        egui::Slider::new(&mut cx.settings.subtitle_scale, 0.5..=2.0)
-                            .step_by(0.1)
-                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
-                    );
+                    let slider = egui::Slider::new(&mut cx.settings.subtitle_scale, 0.5..=2.0)
+                        .step_by(0.1)
+                        .custom_formatter(|v, _| format!("{:.0}%", v * 100.0));
+                    couch::moves_sideways(&ui.add(slider));
                 });
+            });
+            section(ui, "Couch mode", |ui| {
+                toggle(
+                    ui,
+                    &mut cx.settings.couch,
+                    "Start in couch mode",
+                    "Full screen and larger, for a TV with a gamepad. F10 or the gamepad's Start button switch it.",
+                );
             });
             section(ui, "Downloads to this PC", |ui| {
                 let detail = "For new downloads. Leave empty for the app's own folder.";

@@ -11,6 +11,7 @@ use egui_phosphor::regular as icon;
 use super::theme::{self, Weight, font, icon_font};
 use super::{Action, Cx};
 use crate::api::{ImageRef, Item};
+use crate::couch;
 use crate::config::CardSize;
 use crate::web::Scores;
 
@@ -140,9 +141,11 @@ pub fn placeholder_icon(item: &Item) -> &'static str {
 pub fn card(ui: &mut Ui, cx: &mut Cx, item: &Item, shape: CardShape, width: f32) {
     let art_h = width / shape.aspect();
     let (rect, response) = ui.allocate_exact_size(vec2(width, art_h + CARD_TEXT), Sense::click());
+    couch::start_here_otherwise(&response);
     if !ui.is_rect_visible(rect) {
         return;
     }
+    couch::has_outline(&response);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} {}", item.card_title(), item.card_subtitle()))
     });
@@ -195,7 +198,14 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, item: &Item, shape: CardShape, width: f32)
     if item.kind == "Person" {
         return;
     }
-    egui::Popup::context_menu(&response).show(|ui| item_menu(ui, cx, item));
+    let mut menu = egui::Popup::context_menu(&response);
+    if couch::wants_menu(&response) {
+        menu = menu.open_memory(Some(egui::SetOpenCommand::Bool(true)));
+    }
+    if couch::without_mouse(ui.ctx()) {
+        menu = menu.anchor(pos2(art.min.x + 12.0, art.center().y));
+    }
+    menu.show(|ui| item_menu(ui, cx, item));
 }
 
 fn menu_button(ui: &mut Ui, glyph: &str, label: &str) -> Response {
@@ -280,15 +290,16 @@ pub fn row(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(PAGE_MARGIN);
             let step = (ui.ctx().content_rect().width() * 0.6).max(300.0);
-            if icon_button(ui, icon::CARET_RIGHT, "Scroll right", 30.0).clicked() {
+            if round_button(ui, icon::CARET_RIGHT, "Scroll right", 30.0, false, Sense::CLICK).clicked() {
                 scroll = -step;
             }
-            if icon_button(ui, icon::CARET_LEFT, "Scroll left", 30.0).clicked() {
+            if round_button(ui, icon::CARET_LEFT, "Scroll left", 30.0, false, Sense::CLICK).clicked() {
                 scroll = step;
             }
         });
     });
-    egui::ScrollArea::horizontal()
+    let top = ui.min_rect().bottom() - 40.0;
+    let area = egui::ScrollArea::horizontal()
         .id_salt(id)
         .auto_shrink([false, true])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -303,6 +314,8 @@ pub fn row(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
                 ui.add_space(PAGE_MARGIN);
             });
         });
+    let bottom = area.inner_rect.min.y + area.content_size.y;
+    couch::show_row(ui, area.inner_rect.with_min_y(top).with_max_y(bottom));
 }
 
 pub fn card_row(ui: &mut Ui, cx: &mut Cx, title: &str, items: &[Item], shape: Option<CardShape>) {
@@ -362,7 +375,12 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, label: &str, size: f32) -> Response
 }
 
 pub fn icon_toggle(ui: &mut Ui, glyph: &str, label: &str, size: f32, on: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    round_button(ui, glyph, label, size, on, Sense::click())
+}
+
+/// With `Sense::CLICK`, it is only for the mouse.
+fn round_button(ui: &mut Ui, glyph: &str, label: &str, size: f32, on: bool, sense: Sense) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.has_focus(), 0.1);
     let bg = theme::surface().lerp_to_gamma(theme::surface_hover(), hover);
@@ -400,8 +418,10 @@ pub fn primary_button(ui: &mut Ui, glyph: &str, text: &str) -> Response {
     for section in &mut text.sections {
         section.format.color = Color32::WHITE;
     }
-    ui.add(egui::Button::new(text).fill(theme::accent_deep()).corner_radius(10).min_size(vec2(0.0, 44.0)))
-        .on_hover_cursor(CursorIcon::PointingHand)
+    let button = egui::Button::new(text).fill(theme::accent_deep()).corner_radius(10).min_size(vec2(0.0, 44.0));
+    let response = ui.add(button).on_hover_cursor(CursorIcon::PointingHand);
+    couch::start_here(&response);
+    response
 }
 
 pub fn pill(ui: &mut Ui, text: &str) {
