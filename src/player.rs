@@ -12,10 +12,11 @@ use egui_phosphor::regular as icon;
 use serde_json::{Value, json};
 
 use crate::api::{
-    Client, Item, MediaSource, MediaStream, PlaybackRequest, Segment, TrackChoice, Trickplay, secs_to_ticks,
+    Client, Item, MediaSource, MediaStream, PlaybackRequest, Segment, SubtitleChoice, TrackChoice, Trickplay, secs_to_ticks,
     ticks_to_secs,
 };
 use crate::ass::{Align, Canvas, WHITE, ellipsize, rect};
+use crate::cast::{self, Device};
 use crate::config::Settings;
 use crate::discord::Presence;
 use crate::mpv::{Ended, Mpv, State, Track, exe_dir};
@@ -55,6 +56,7 @@ struct Current {
     source: MediaSource,
     session: String,
     transcoding: bool,
+    start: f64,
     segments: Vec<Segment>,
     /// `State::loaded` that external subtitles were added for.
     subs_added_for: u64,
@@ -69,11 +71,14 @@ enum Menu {
     Subtitles,
     Speed,
     Quality,
+    Devices,
 }
 
 pub enum Outcome {
     Continue,
     Close,
+    /// Go on playing on this device instead.
+    Cast(Device),
     Failed(String),
 }
 
@@ -92,6 +97,8 @@ pub struct Player {
     last_report: Instant,
     last_paused: bool,
     wants_close: bool,
+    devices: Load<Vec<Device>>,
+    cast_to: Option<Device>,
 
     // Controls
     menu: Option<Menu>,
@@ -310,6 +317,8 @@ impl Player {
             last_report: Instant::now(),
             last_paused: false,
             wants_close: false,
+            devices: Load::default(),
+            cast_to: None,
             menu: None,
             menu_scroll: 0,
             show_stats: false,
@@ -371,6 +380,7 @@ impl Player {
             source: p.source,
             session: p.session,
             transcoding: p.transcoding,
+            start: p.start,
             segments: p.segments,
             trickplay,
             reported_start: false,
@@ -398,6 +408,23 @@ impl Player {
     /// The streaming limit in use, which the quality menu may have changed.
     pub fn max_bitrate(&self) -> i64 {
         self.settings.max_bitrate
+    }
+
+    /// What another device needs to go on from here: the item, position and tracks.
+    pub fn hand_over(&self) -> Option<(Item, f64, TrackChoice)> {
+        let cur = self.current.as_ref()?;
+        let s = self.mpv.state();
+        let (audio, subtitle) = selected_streams(&cur.source, cur.transcoding, &s.tracks);
+        let stream = |index: Option<i64>| cur.source.media_streams.iter().find(|m| Some(m.index) == index).cloned();
+        let choice = TrackChoice {
+            audio: stream(audio),
+            subtitle: match subtitle {
+                Some(-1) => Some(SubtitleChoice::Off),
+                _ => stream(subtitle).map(|m| SubtitleChoice::Track(Box::new(m))),
+            },
+        };
+        let position = if s.started { self.position(s.time) } else { cur.start };
+        Some((cur.item.clone(), position, choice))
     }
 
     /// Whether another item is on its way, so the old status can stay until then.
@@ -469,6 +496,9 @@ impl Player {
             } else if let Some(e) = self.preparing.error.take() {
                 return Outcome::Failed(e);
             }
+        }
+        if let Some(device) = self.cast_to.take() {
+            return Outcome::Cast(device);
         }
         if self.wants_close {
             return Outcome::Close;
@@ -656,6 +686,7 @@ enum MenuAction {
     ServerAudio(i64),
     ServerSubtitle(i64),
     Quality(i64),
+    Device(Box<Device>),
 }
 
 pub fn format_time(secs: f64) -> String {
@@ -805,7 +836,17 @@ impl Player {
             (
                 i.time,
                 Pointer {
-                    pos: i.pointer.latest_pos().map(|p| ((p - area.min) * ppp).to_pos2()),
+                    // A click can come with word that the pointer went to the video's own window,
+                    // after which egui doesn't know its position any more.
+                    pos: i
+                        .events
+                        .iter()
+                        .find_map(|e| match e {
+                            egui::Event::PointerButton { pos, .. } => Some(*pos),
+                            _ => None,
+                        })
+                        .or(i.pointer.latest_pos())
+                        .map(|p| ((p - area.min) * ppp).to_pos2()),
                     pressed: i.pointer.button_pressed(PointerButton::Primary),
                     clicked: i.pointer.button_released(PointerButton::Primary),
                     double_clicked,
@@ -1012,6 +1053,7 @@ impl Player {
             (5, icon::SLIDERS_HORIZONTAL, self.menu == Some(Menu::Quality) || self.settings.max_bitrate > 0),
             (3, icon::SUBTITLES, self.menu == Some(Menu::Subtitles)),
             (4, icon::WAVEFORM, self.menu == Some(Menu::Audio)),
+            (6, icon::SCREENCAST, self.menu == Some(Menu::Devices)),
         ] {
             if button(c, pos2(right, y), d, glyph, false, active) {
                 hit = Some(n);
@@ -1025,6 +1067,11 @@ impl Player {
             Some(3) => self.toggle_menu(Menu::Subtitles),
             Some(4) => self.toggle_menu(Menu::Audio),
             Some(5) => self.toggle_menu(Menu::Quality),
+            Some(6) => {
+                self.toggle_menu(Menu::Devices);
+                let client = self.client.clone();
+                self.devices.reload(ctx, move || cast::find(&client));
+            }
             _ => {}
         }
 
@@ -1216,6 +1263,18 @@ impl Player {
                     action: MenuAction::Quality(rate),
                 })
                 .collect(),
+            Menu::Devices => self
+                .devices
+                .value
+                .iter()
+                .flatten()
+                .map(|d| MenuRow {
+                    label: d.name.clone(),
+                    detail: String::new(),
+                    selected: false,
+                    action: MenuAction::Device(Box::new(d.clone())),
+                })
+                .collect(),
             // A transcoded stream carries one audio track, so the server's list is used.
             Menu::Audio if cur.transcoding => cur
                 .source
@@ -1301,6 +1360,7 @@ impl Player {
         let width = match menu {
             Menu::Speed => 170.0,
             Menu::Quality => 230.0,
+            Menu::Devices => 280.0,
             Menu::Audio | Menu::Subtitles => 380.0,
         } * k;
         let height = (rows as f32 * Self::MENU_ROW + 16.0) * k;
@@ -1319,6 +1379,7 @@ impl Player {
         k: f32,
         wheel: f32,
     ) {
+        self.devices.poll();
         let rows = self.menu_rows(menu, s);
         let visible = ((area.height() - 16.0 * k) / (Self::MENU_ROW * k)).round() as usize;
         let max_scroll = rows.len().saturating_sub(visible);
@@ -1331,7 +1392,12 @@ impl Player {
 
         c.rect(area, 14.0 * k, PANEL, 0.95);
         if rows.is_empty() {
-            c.text(area.center(), Align::Center, 14.0 * k, false, WHITE, 0.6, "Nothing to choose from");
+            let text = match menu {
+                Menu::Devices if self.devices.is_loading() => "Looking for devices…",
+                Menu::Devices => "No devices to cast to",
+                _ => "Nothing to choose from",
+            };
+            c.text(area.center(), Align::Center, 14.0 * k, false, WHITE, 0.6, text);
             return;
         }
         let mut chosen = None;
@@ -1374,6 +1440,7 @@ impl Player {
                     self.restart(ctx, self.tried_transcoding, None, None);
                 }
                 MenuAction::Quality(_) => {}
+                MenuAction::Device(device) => self.cast_to = Some(*device),
             }
         }
     }

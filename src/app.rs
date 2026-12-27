@@ -8,6 +8,7 @@ use egui_phosphor::regular as icon;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::api::{Client, Item, TrackChoice};
+use crate::cast::{self, Cast};
 use crate::config::Config;
 use crate::discord::Discord;
 use crate::images::Images;
@@ -15,6 +16,7 @@ use crate::player::{Outcome, Player};
 use crate::seerr::Seerr;
 use crate::tasks::{self, Load};
 use crate::ui::browse::{Home, Library, Search};
+use crate::ui::cast::{Ask, Bar, Devices};
 use crate::ui::detail::Detail;
 use crate::ui::downloads::Downloads;
 use crate::ui::login::Login;
@@ -33,6 +35,7 @@ enum Page {
     Requests(Box<Requests>),
     Title(Box<TitlePage>),
     Downloads(Box<Downloads>),
+    Devices(Box<Devices>),
     Settings,
 }
 
@@ -59,6 +62,8 @@ pub struct App {
     images: Images,
     screen: Screen,
     player: Option<Player>,
+    cast: Option<Cast>,
+    cast_bar: Bar,
     discord: Discord,
     seerr: Load<Arc<Seerr>>,
     window: i64,
@@ -128,7 +133,8 @@ impl SignedIn {
                 Page::Detail(p) => p.refresh(ctx, &self.client),
                 Page::Person(p) => p.refresh(ctx, &self.client),
                 Page::Search(p) => p.refresh(ctx, &self.client),
-                Page::Home | Page::Settings | Page::Requests(_) | Page::Title(_) | Page::Downloads(_) => {}
+                Page::Home | Page::Settings | Page::Requests(_) | Page::Title(_) => {}
+                Page::Downloads(_) | Page::Devices(_) => {}
             }
         }
     }
@@ -149,6 +155,8 @@ impl App {
             config,
             images: Images::new(ctx),
             player: None,
+            cast: None,
+            cast_bar: Bar::default(),
             discord,
             seerr: Load::default(),
             window: native_window(cc),
@@ -190,6 +198,7 @@ impl App {
             });
         }
         self.config.session = None;
+        self.cast = None;
         self.seerr = Load::default();
         self.config.save();
         self.images.clear();
@@ -198,6 +207,9 @@ impl App {
 
     fn play(&mut self, ctx: &egui::Context, item: Item, start: Option<f64>, choice: TrackChoice) {
         let Screen::Main(main) = &self.screen else { return };
+        if let Some(cast) = &self.cast {
+            return cast.send(cast::Command::Play(Box::new(item), start, choice));
+        }
         let client = main.client.clone();
         match Player::open(ctx, self.window, client, self.config.settings.clone(), item, start, choice) {
             Ok(p) => {
@@ -248,6 +260,9 @@ impl App {
             Action::Played(id, on) => {
                 let c = main.client.clone();
                 main.changes.push(Load::start(ctx, move || c.set_played(&id, on)));
+            }
+            Action::Cast(device) => {
+                self.cast = device.map(|d| Cast::connect(ctx, main.client.clone(), d));
             }
             Action::SaveSettings => {
                 let s = &self.config.settings;
@@ -333,6 +348,7 @@ impl App {
             seerr: &self.seerr,
             actions: vec![],
         };
+        let ask = self.cast.as_ref().and_then(|cast| self.cast_bar.ui(ui, &mut cx, cast));
         let deep = main.stack.len() > 2;
         let mut go_back = false;
         egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(theme::bg())).show(ui, |ui| {
@@ -348,6 +364,7 @@ impl App {
                 Page::Requests(p) => p.ui(ui, &mut cx),
                 Page::Title(p) => p.ui(ui, &mut cx),
                 Page::Downloads(p) => p.ui(ui, &mut cx),
+                Page::Devices(p) => p.ui(ui, &mut cx, self.cast.as_ref()),
                 Page::Settings => settings::ui(ui, &mut cx, &main.user, &main.server),
             });
             if has_back {
@@ -364,8 +381,36 @@ impl App {
         for action in actions {
             self.apply(&ctx, action);
         }
+        match ask {
+            Some(Ask::Disconnect) => self.cast = None,
+            Some(Ask::PlayHere) => self.take_back(&ctx),
+            None => {}
+        }
         if let Some(e) = failed {
             self.show_toast(&ctx, e);
+        }
+    }
+
+    /// Goes on here with what the device was playing.
+    fn take_back(&mut self, ctx: &egui::Context) {
+        let Some(cast) = self.cast.take() else { return };
+        let s = cast.status();
+        cast.send(cast::Command::Stop);
+        if let Some(item) = s.item.as_deref() {
+            self.play(ctx, item.clone(), Some(s.position()), TrackChoice::default());
+        }
+    }
+
+    /// Passes on what went wrong on the device.
+    fn watch_cast(&mut self, ctx: &egui::Context) {
+        let Some(cast) = &self.cast else { return };
+        let closed = cast.closed();
+        let news = closed.clone().or_else(|| cast.problem());
+        if closed.is_some() {
+            self.cast = None;
+        }
+        if let Some(news) = news {
+            self.show_toast(ctx, news);
         }
     }
 
@@ -445,7 +490,7 @@ fn sidebar(ui: &mut Ui, main: &mut SignedIn, has_seerr: bool) {
             }
             ui.add_space(14.0);
             let settings_on = matches!(current, Page::Settings);
-            let room = (ui.available_height() - 52.0).max(60.0);
+            let room = (ui.available_height() - 98.0).max(60.0);
             egui::ScrollArea::vertical().max_height(room).auto_shrink([false, false]).show(ui, |ui| {
                 for view in main.views() {
                     let on = library == Some(Some(&view.id));
@@ -454,6 +499,10 @@ fn sidebar(ui: &mut Ui, main: &mut SignedIn, has_seerr: bool) {
                     }
                 }
             });
+            let on = matches!(current, Page::Devices(_));
+            if nav(ui, icon::SCREENCAST, "Cast to device", on, compact) {
+                go = Some(Page::Devices(Box::default()));
+            }
             if nav(ui, icon::GEAR, "Settings", settings_on, compact) {
                 go = Some(Page::Settings);
             }
@@ -493,11 +542,20 @@ impl eframe::App for App {
         match outcome {
             Outcome::Continue => {}
             Outcome::Close => self.stop_player(ctx, false),
+            Outcome::Cast(device) => {
+                let going_on = self.player.as_ref().and_then(Player::hand_over);
+                self.stop_player(ctx, false);
+                self.apply(ctx, Action::Cast(Some(device)));
+                if let Some((item, start, choice)) = going_on {
+                    self.play(ctx, item, Some(start), choice);
+                }
+            }
             Outcome::Failed(e) => {
                 self.stop_player(ctx, false);
                 self.show_toast(ctx, e);
             }
         }
+        self.watch_cast(ctx);
         match &self.player {
             Some(p) if p.is_switching() => {}
             Some(p) => self.discord.show(p.presence()),

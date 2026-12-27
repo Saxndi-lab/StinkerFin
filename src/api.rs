@@ -492,6 +492,10 @@ impl Client {
         self
     }
 
+    pub fn device_id(&self) -> &str {
+        &self.device_id
+    }
+
     pub fn auth_header(&self) -> String {
         let device = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Desktop".into());
         let mut h = format!(
@@ -517,7 +521,7 @@ impl Client {
         url
     }
 
-    fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T> {
+    pub fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T> {
         let mut resp = self
             .agent
             .get(self.url(path, query))
@@ -532,7 +536,7 @@ impl Client {
             .map_err(|e| format!("Unexpected answer from the server: {e}"))
     }
 
-    fn post(&self, path: &str, query: &[(&str, &str)], body: &Value) -> Result<ureq::Body> {
+    pub fn post(&self, path: &str, query: &[(&str, &str)], body: &Value) -> Result<ureq::Body> {
         self.agent
             .post(self.url(path, query))
             .header("Authorization", self.auth_header())

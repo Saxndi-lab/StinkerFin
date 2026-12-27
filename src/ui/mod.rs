@@ -1,4 +1,5 @@
 pub mod browse;
+pub mod cast;
 pub mod detail;
 pub mod downloads;
 pub mod login;
@@ -12,6 +13,7 @@ pub mod widgets;
 use std::sync::Arc;
 
 use crate::api::{Client, Item, TrackChoice};
+use crate::cast::Device;
 use crate::config::Settings;
 use crate::discord::Status;
 use crate::images::Images;
@@ -29,6 +31,8 @@ pub enum Action {
     Played(String, bool),
     /// A title from Seerr, which may not be in the library.
     OpenTitle(Box<Title>),
+    /// Connect to a device to play on, or leave the current one.
+    Cast(Option<Device>),
     /// Something was requested, so lists of requests are out of date.
     Requested,
     ConnectSeerr,
