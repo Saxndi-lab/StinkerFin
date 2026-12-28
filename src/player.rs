@@ -685,6 +685,7 @@ impl Player {
         settings.rtx_cleaning = self.settings.rtx_cleaning;
         settings.rtx_frames = self.settings.rtx_frames;
         settings.rtx_model = self.settings.rtx_model;
+        settings.rtx_rife = self.settings.rtx_rife;
         settings.rtx_hdr = self.settings.rtx_hdr;
         settings.rtx_rates = self.settings.rtx_rates;
     }

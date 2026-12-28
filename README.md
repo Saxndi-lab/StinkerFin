@@ -52,11 +52,11 @@ A on a text field opens a keyboard on the screen.
 "RTX" in the player (or R) opens a menu with:
 
 - **Upscaling**, for video smaller than the window. "Driver" uses the driver's own filter at the level set in the NVIDIA app, under System > Video. Low, Medium, High and Ultra are NVIDIA's quality levels, from fastest to most detailed. "Video is" picks the model for the kind of video, and "If it fills the window" can remove noise or sharpen when there is nothing to enlarge. Video in HDR is not upscaled.
-- **Frame generation** at 2x, 4x or 6x, for RTX 40 and 50 cards. 24 frames a second become 48, 96 or 144. Frames beyond what the screen shows in a second are lost, and the menu says so.
+- **Frame generation** at 2x, 4x or 6x. RTX 40 and 50 cards use NVIDIA's, which older cards can't run. RTX 20 and 30 cards use the open model RIFE instead, which comes with the app. It is heavier, so start with 2x, and choose "Fast" under "Quality" if the frame rates say that it is too much for the card. "Method" switches newer cards to RIFE as well. 24 frames a second become 48, 96 or 144. Frames beyond what the screen shows in a second are lost, and the menu says so.
 - **RTX HDR**, which turns normal video into HDR while HDR is on in Windows.
 - **Show frame rates**, a small display with the original frame rate and the measured new one.
 
-The levels and frame generation need a part of NVIDIA's Video Effects SDK (236 MB) and driver 570.65 or later. The app downloads it from NVIDIA once you accept NVIDIA's license in the menu, checks it, and keeps it in `%LOCALAPPDATA%\StinkerFin\nvidia`. Until then, the driver's filter steps in. If something doesn't work on your card, the menu says why, and the rest goes on.
+The levels and NVIDIA's frame generation need a part of NVIDIA's Video Effects SDK (236 MB, or 50 MB for RTX 20 and 30) and driver 570.65 or later. The app downloads it from NVIDIA once you accept NVIDIA's license in the menu, checks it, and keeps it in `%LOCALAPPDATA%\StinkerFin\nvidia`. Until then, the driver's filter steps in. If something doesn't work on your card, the menu says why, and the rest goes on.
 
 ## Offline use
 
@@ -126,7 +126,7 @@ The installer is built on Linux (or WSL):
 
 ```sh
 rustup target add x86_64-pc-windows-gnu
-sudo apt install mingw-w64 nsis p7zip-full curl
+sudo apt install mingw-w64 nsis p7zip-full curl cmake ninja-build
 packaging/build.sh      # writes dist/StinkerFin-Setup-<version>.exe
 ```
 
@@ -139,7 +139,8 @@ packaging/build.sh      # writes dist/StinkerFin-Setup-<version>.exe
 | `src/api.rs` | Jellyfin HTTP client, data model, device profile |
 | `src/mpv.rs` | libmpv bindings and event thread |
 | `src/player.rs` | Playback session, controls, progress reports |
-| `src/rtx/` | RTX levels and frame generation: a filter in mpv that runs NVIDIA's libraries |
+| `src/rtx/` | RTX levels and frame generation: a filter in mpv that runs NVIDIA's libraries or RIFE |
+| `rife/` | `rife.dll`: frame generation for older cards, with ncnn and Vulkan |
 | `src/couch.rs`, `src/pad.rs` | Couch mode, on-screen keyboard, gamepads |
 | `src/offline.rs` | Videos on this PC, and progress for the server |
 | `src/ass.rs` | Draws the controls as vector shapes inside mpv |
@@ -162,6 +163,8 @@ mpv has a filter for VapourSynth scripts. The app exports the few functions that
 - `STINKERFIN_MPV_LOG=<file>` writes a player log. **It contains your access token**, so remove that before sharing it.
 - `STINKERFIN_MPV_OPTIONS="hwdec=no;vo=gpu"` overrides mpv options.
 - `STINKERFIN_NVIDIA=<folder>` loads NVIDIA's libraries, or the stand-in, from there.
+- `STINKERFIN_CARD=7.5` pretends that there is an RTX 20. 8.6 is an RTX 30, 8.9 an RTX 40 and 12.0 an RTX 50.
+- `STINKERFIN_RIFE=<folder>` loads `rife.dll` and its model from there, and `STINKERFIN_RIFE_CPU=1` lets it run without a graphics card, very slowly.
 - `STINKERFIN_PAD=<file>` reads gamepad buttons from words added to a file, such as `Down A`.
 
 Settings are in `%LOCALAPPDATA%\StinkerFin`. The access token and keys are encrypted for your Windows account.

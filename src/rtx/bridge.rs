@@ -15,10 +15,11 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
-use super::colour::{Layout, Matrix, Planes};
+use super::colour::{self, Layout, Matrix, Planes};
 use super::nvidia::{Source, Wanted, with_engine};
+use super::rife;
 use super::files::folder;
-use super::{Plan, report, started};
+use super::{Fault, Plan, report, started};
 
 const YUV: c_int = 3;
 const REPLACE_ERROR: c_int = 1;
@@ -313,6 +314,10 @@ struct Worker {
     plan: Plan,
     /// The last frames of the video, with their numbers.
     recent: Vec<(c_int, Arc<Frame>)>,
+    /// The last two frames that were compared, and whether the scene changes between them.
+    cut: (u64, u64, bool),
+    /// A frame from RIFE.
+    made: Vec<u32>,
 }
 
 impl Worker {
@@ -331,12 +336,24 @@ impl Worker {
     fn make(&mut self, n: c_int) -> Result<Frame, CString> {
         let steps = self.plan.frames as c_int;
         let (at, step) = (n / steps, n % steps);
-        let frame = self.source(at)?;
+        let mut frame = self.source(at)?;
         // At the end of the video there is no next frame, so the last one stays.
         let next = if step > 0 { self.source(at + 1).ok() } else { None };
         let same = |a: &Frame, b: &Frame| (a.format, a.width, a.height) == (b.format, b.width, b.height);
-        let next = next.filter(|next| same(next, &frame));
+        let mut next = next.filter(|next| same(next, &frame));
+        let source = |f: &Frame| Source { id: f.id, planes: f.planes() };
 
+        // NVIDIA looks for this itself.
+        if self.plan.rife && let Some(after) = next.take() {
+            if self.cut.0 != frame.id || self.cut.1 != after.id {
+                self.cut = (frame.id, after.id, rife::cut(&frame.layout(), source(&frame), source(&after)));
+            }
+            if !self.cut.2 {
+                next = Some(after);
+            } else if step * 2 >= steps {
+                frame = after;
+            }
+        }
         if next.is_none() && self.plan.quality.is_none() {
             return Ok(frame.again(self.plan.frames));
         }
@@ -344,23 +361,34 @@ impl Worker {
         let mut out = Frame::new(frame.format, width, height);
         out.props = frame.part(self.plan.frames);
 
-        let source = |f: &Frame| Source { id: f.id, planes: f.planes() };
+        let (layout, plan, planes) = (frame.layout(), self.plan, out.planes());
+        let start = std::time::Instant::now();
+        let failed = |e: Fault| {
+            report(Err(e.clone()));
+            CString::new(e.text).unwrap_or_default()
+        };
         let wanted = match &next {
+            Some(next) if plan.rife => {
+                let (time, smooth) = (step as f32 / steps as f32, plan.quality.is_some());
+                rife::between(&layout, (source(&frame), source(next)), time, plan.model, smooth, &mut self.made)
+                    .map_err(failed)?;
+                if plan.quality.is_none() {
+                    colour::from_rgb(&layout, self.made.as_ptr().cast(), layout.width * 4, planes, false);
+                    report(Ok(start.elapsed()));
+                    return Ok(out);
+                }
+                Wanted::Made(self.made.as_ptr())
+            }
             Some(next) => Wanted::Between(source(&frame), source(next), step as u32, steps as u32),
             None => Wanted::Frame(source(&frame)),
         };
-        let (layout, plan, planes) = (frame.layout(), self.plan, out.planes());
         // The frames stay alive here while the other thread works on them.
         with_engine(folder(), move |engine| {
-            let start = std::time::Instant::now();
             engine.make(&layout, &plan, wanted, planes)?;
             report(Ok(start.elapsed()));
             Ok(())
         })
-        .map_err(|e| {
-            report(Err(e.clone()));
-            CString::new(e.text).unwrap_or_default()
-        })?;
+        .map_err(failed)?;
         Ok(out)
     }
 
@@ -583,13 +611,16 @@ impl Script {
         let info = input.info;
         let (width, height) = (info.width as usize, info.height as usize);
         let layout = layout(&info.format, width, height, 1, false);
-        let ready = with_engine(folder(), move |engine| engine.prepare(&layout, &plan));
+        let mut ready = if plan.rife && plan.frames > 1 { rife::prepare() } else { Ok(()) };
+        if ready.is_ok() && plan.needs_nvidia() {
+            ready = with_engine(folder(), move |engine| engine.prepare(&layout, &plan));
+        }
         started(plan, ready.clone().err());
         ready.map_err(|e| e.text)?;
         let (w, h) = plan.output(width, height);
         let info = VideoInfo { width: w as c_int, height: h as c_int, ..info };
         let (send, requests) = channel::<Request>();
-        let mut worker = Worker { input, plan, recent: vec![] };
+        let mut worker = Worker { input, plan, recent: vec![], cut: (0, 0, false), made: vec![] };
         let thread = std::thread::Builder::new()
             .name("rtx frames".into())
             .spawn(move || requests.into_iter().for_each(|r| worker.answer(r)))

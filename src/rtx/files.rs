@@ -7,9 +7,10 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use super::card::card;
 use crate::api::make_agent;
 use crate::config::data_dir;
 
@@ -17,6 +18,7 @@ pub const LICENSE: &str =
     "https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-software-license-agreement/";
 const PACKAGE: &str = "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-0.2.1.0-cp312-abi3-win_amd64.whl";
 const VERSION: &str = "0.2.1.0";
+const FRAMES: &str = "nvVFXVideoFrameGeneration.dll";
 
 /// Name, place in the package, packed size and SHA-256 of the unpacked file. The
 /// libraries are in the order in which they need each other.
@@ -35,13 +37,19 @@ const PARTS: [Part; 9] = [
     ("product-specific-terms-for-nvidia-ai-products-2025.05.05.pdf", 436_011_453, 64_041, "5c755ab1145deb6ce422c2d376f4c3adb55da9f6f2492f35e6d4759e7e3e5499"),
 ];
 
+/// Only this card's, because the one for frames is most of the download.
+fn needed() -> impl Iterator<Item = &'static Part> {
+    let frames = !card().needs_rife();
+    PARTS.iter().filter(move |p| frames || p.0 != FRAMES)
+}
+
 /// The libraries to load, those needed by others first.
 pub fn libraries() -> impl Iterator<Item = &'static str> {
     PARTS.iter().map(|p| p.0).filter(|name| name.ends_with(".dll"))
 }
 
 pub fn download_size() -> u64 {
-    PARTS.iter().map(|p| p.2).sum()
+    needed().map(|p| p.2).sum()
 }
 
 /// Where the libraries are. Another folder is for testing.
@@ -50,7 +58,13 @@ pub fn folder() -> PathBuf {
 }
 
 pub fn ready() -> bool {
-    std::env::var_os("STINKERFIN_NVIDIA").is_some() || folder().join("complete").exists()
+    static READY: AtomicBool = AtomicBool::new(false);
+    if !READY.load(Ordering::Relaxed) {
+        let dir = folder();
+        let all = dir.join("complete").exists() && needed().all(|p| dir.join(p.0).exists());
+        READY.store(all || std::env::var_os("STINKERFIN_NVIDIA").is_some(), Ordering::Relaxed);
+    }
+    READY.load(Ordering::Relaxed)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -101,7 +115,7 @@ fn remove_others() {
 fn fetch_all(dir: &Path) -> Result<(), String> {
     let full = |e: std::io::Error| format!("Couldn't save NVIDIA's files: {e}");
     std::fs::create_dir_all(dir).map_err(full)?;
-    for part in &PARTS {
+    for part in needed() {
         let path = dir.join(part.0);
         // Complete, because only complete files get their name.
         if path.exists() {

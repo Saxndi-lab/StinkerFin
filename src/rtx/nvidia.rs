@@ -247,12 +247,17 @@ pub struct Source {
     pub planes: Planes,
 }
 
+// SAFETY: whoever asks for a frame keeps it all alive until it is made.
+unsafe impl Send for Wanted {}
+
 /// What an output frame shows.
 #[derive(Clone, Copy)]
 pub enum Wanted {
     Frame(Source),
     /// A new frame between two, `step` out of `steps` of the way.
     Between(Source, Source, u32, u32),
+    /// Packed RGB that was made elsewhere, without gaps between its rows.
+    Made(*const u32),
 }
 
 impl Engine {
@@ -329,7 +334,7 @@ impl Engine {
 
     fn prepare_generator(&self, s: &mut Session, plan: &Plan) -> Result<(), Fault> {
         let api = &self.api;
-        let wanted = (plan.frames > 1).then_some(plan.model);
+        let wanted = (plan.frames > 1 && !plan.rife).then_some(plan.model);
         if s.generator.as_ref().map(|g| g.model) != wanted {
             if let Some(old) = s.generator.take() {
                 self.wait();
@@ -421,6 +426,20 @@ impl Engine {
                     .and_then(|()| self.api.check("make a frame", unsafe { (self.api.run)(g.effect, 0) }))
                     .map_err(|e| e.of(Part::Frames))?;
                 &g.out
+            }
+            Wanted::Made(rgb) => {
+                let (row, pitch) = (l.width * 4, s.staging.image.pitch as usize);
+                for y in 0..l.height {
+                    // SAFETY: both have the size of the video.
+                    unsafe {
+                        let to = s.staging.image.pixels.cast::<u8>().add(y * pitch);
+                        std::ptr::copy_nonoverlapping(rgb.cast::<u8>().add(y * row), to, row);
+                    }
+                }
+                let slot = &mut s.frames[0];
+                slot.0 = 0;
+                self.copy(&s.staging, &mut slot.1)?;
+                &s.frames[0].1
             }
         };
         let picture = match &s.scaler {

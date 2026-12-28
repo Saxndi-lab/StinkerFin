@@ -2,7 +2,8 @@
 //! levels of super resolution, and frames in between the ones a video has.
 //!
 //! `bridge` puts this into mpv's chain of filters, `nvidia` runs NVIDIA's libraries,
-//! `colour` converts frames for them and `files` fetches them.
+//! `rife` makes frames on cards that NVIDIA leaves out, `colour` converts frames for both,
+//! `files` fetches NVIDIA's libraries and `card` tells which card there is.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -11,14 +12,17 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Deserializer, Serialize};
 
 mod bridge;
+mod card;
 mod colour;
 mod driver;
 mod files;
 mod nvidia;
+mod rife;
 
+pub use card::{Card, card};
 pub use driver::{GameHdr, game_hdr, keep_game_hdr_off};
 pub use files::{Fetching, LICENSE, download_size, fetch, fetching, ready};
-pub use nvidia::release;
+pub use rife::close;
 
 /// Tells mpv that the app itself is VapourSynth. Has to run before mpv is loaded, and
 /// before there are other threads.
@@ -27,6 +31,13 @@ pub fn init() {
     let app = if cfg!(windows) { std::env::current_exe().unwrap_or_default() } else { Default::default() };
     // SAFETY: called first thing in `main`.
     unsafe { std::env::set_var("VSSCRIPT_PATH", app) };
+}
+
+/// Gives the graphics card's memory back.
+pub fn release() {
+    nvidia::release();
+    // Waits for a frame that is being made, so not here.
+    crate::tasks::spawn(rife::release);
 }
 
 /// How strongly the picture is improved.
@@ -109,8 +120,10 @@ pub struct Plan {
     pub size: (u32, u32),
     /// How many frames there are for each one of the video.
     pub frames: u32,
-    /// NVIDIA's model for frames: 0 is the fastest, 2 the best.
+    /// How good the frames are: 0 is the fastest, 2 the best.
     pub model: u32,
+    /// Whether RIFE makes them instead of NVIDIA.
+    pub rife: bool,
 }
 
 impl Plan {
@@ -120,8 +133,8 @@ impl Plan {
         // Enough frames ahead to have the next one of the video in time.
         let ahead = (self.frames + 2).max(4);
         format!(
-            "vapoursynth=file=rtx:buffered-frames=1:concurrent-frames={ahead}:user-data={quality}.{}.{}.{}.{}",
-            self.size.0, self.size.1, self.frames, self.model
+            "vapoursynth=file=rtx:buffered-frames=1:concurrent-frames={ahead}:user-data={quality}.{}.{}.{}.{}.{}",
+            self.size.0, self.size.1, self.frames, self.model, self.rife as u8
         )
     }
 
@@ -130,8 +143,14 @@ impl Plan {
         let mut next = || parts.next().flatten();
         let quality = u8::try_from(next()?).ok();
         let mut next = || next().and_then(|n| u32::try_from(n).ok());
-        let plan = Self { quality, size: (next()?, next()?), frames: next()?, model: next()? };
+        let (size, frames) = ((next()?, next()?), next()?);
+        let plan = Self { quality, size, frames, model: next()?, rife: next()? > 0 };
         (1..=8).contains(&plan.frames).then_some(plan)
+    }
+
+    /// Whether NVIDIA's libraries have anything to do.
+    fn needs_nvidia(&self) -> bool {
+        self.quality.is_some() || self.frames > 1 && !self.rife
     }
 
     fn output(&self, width: usize, height: usize) -> (usize, usize) {
@@ -285,12 +304,12 @@ mod tests {
 
     #[test]
     fn plans_survive_the_way_through_mpv() {
-        for quality in [None, Some(3)] {
-            let plan = Plan { quality, size: (3840, 2160), frames: 6, model: 1 };
+        for (quality, rife) in [(None, true), (Some(3), false)] {
+            let plan = Plan { quality, size: (3840, 2160), frames: 6, model: 1, rife };
             let filter = plan.filter();
             assert_eq!(Plan::parse(filter.rsplit_once('=').unwrap().1), Some(plan));
         }
-        assert_eq!(Plan::parse("3.1.1.99.1"), None);
+        assert_eq!(Plan::parse("3.1.1.99.1.0"), None);
         assert_eq!(Plan::parse(""), None);
     }
 

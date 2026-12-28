@@ -849,5 +849,6 @@ impl eframe::App for App {
         self.leave_group();
         let ctx = egui::Context::default();
         self.stop_player(&ctx, true);
+        rtx::close();
     }
 }
