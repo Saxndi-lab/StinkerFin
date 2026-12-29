@@ -16,28 +16,33 @@ permissions:
 concurrency:
   group: release
 
+env:
+  GH_TOKEN: ${{ github.token }}
+
 jobs:
-  release:
+  build:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
-    env:
-      GH_TOKEN: ${{ github.token }}
+    outputs:
+      new: ${{ steps.version.outputs.new }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v5
       - name: Look whether this version is out already
         id: version
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           packaging/release-notes.sh "$version" > "$RUNNER_TEMP/notes.md"
           # Asks for the list, so a failed request stops here and doesn't look like a new version.
           tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
           if grep -qxF "v$version" <<<"$tags"; then
-            gh release edit "v$version" --notes-file "$RUNNER_TEMP/notes.md"
+            [ "$GITHUB_REF" != refs/heads/main ] || gh release edit "v$version" --notes-file "$RUNNER_TEMP/notes.md"
             echo "::notice::v$version is out already, so only its notes were updated. Raise the version in Cargo.toml to publish a new one."
           else
             # GitHub refuses to publish a commit that changes a workflow. Better to know before the long build.
-            files=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.files[].filename')
+            files=
+            [ "$GITHUB_REF" != refs/heads/main ] || files=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.files[].filename')
             if grep -q '^\.github/workflows/' <<<"$files"; then
               echo "::error::This commit changes a workflow, so GitHub won't publish it. Raise the version in a commit of its own."
               exit 1
@@ -60,8 +65,8 @@ jobs:
             ' && break
             [ "$try" -lt 3 ] || exit 1
           done
-          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu
-          rustup default stable
+          # The version in rust-toolchain.toml.
+          cargo --version
       - name: Test
         if: steps.version.outputs.new
         timeout-minutes: 25
@@ -70,9 +75,48 @@ jobs:
         if: steps.version.outputs.new
         timeout-minutes: 30
         run: packaging/build.sh
-      - name: Publish
+      - name: Hand over the installer
         if: steps.version.outputs.new
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: dist/StinkerFin-Setup-*.exe
+          compression-level: 0
+          retention-days: 1
+
+  # Windows loads programs in its own way, so nothing goes out that hasn't been started there.
+  windows:
+    needs: build
+    if: needs.build.outputs.new
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: dist
+      - name: Install, start and uninstall
+        shell: pwsh
+        run: packaging/try.ps1 (Get-Item dist/*.exe).FullName
+
+  # Other branches only get this far, to try a version out.
+  publish:
+    needs: [build, windows]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: dist
+      - name: Publish
         run: |
+          packaging/release-notes.sh "$VERSION" > "$RUNNER_TEMP/notes.md"
           cd dist
           file="StinkerFin-Setup-$VERSION"
           # Some browsers and apps refuse to download an .exe, so there is a ZIP as well.

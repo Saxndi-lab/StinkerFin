@@ -36,6 +36,7 @@ cmake -G Ninja -S rife -B target/rife -DNCNN="$PWD/target/$NCNN" -DCMAKE_BUILD_T
 ninja -C target/rife >>target/rife.log || { tail -40 target/rife.log; exit 1; }
 
 cargo build --release --locked --target "$target"
+packaging/check.sh "target/$target/release/stinkerfin.exe"
 
 stage=dist/stage
 rm -rf "$stage"

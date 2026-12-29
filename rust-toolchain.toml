@@ -1,0 +1,6 @@
+# Programs built with 1.101 crash on start with the linker of Ubuntu 24.04, see packaging/check.sh.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy"]
+targets = ["x86_64-pc-windows-gnu"]
