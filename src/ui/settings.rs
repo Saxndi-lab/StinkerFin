@@ -6,6 +6,7 @@ use super::{Action, Cx};
 use crate::couch;
 use crate::discord::Status;
 use crate::rtx::{self, GameHdr};
+use crate::update::Step;
 
 /// `others` has the user and the server of each account that isn't in use.
 pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str, others: &[(String, String)]) {
@@ -123,7 +124,8 @@ pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str, others: &[(String,
 }
 
 fn updates(ui: &mut Ui, cx: &mut Cx) {
-    toggle(ui, &mut cx.settings.check_updates, "Look for updates", "Asks GitHub when the app starts, and twice a day.");
+    let detail = "Asks GitHub when the app starts, and twice a day. Nothing is downloaded or installed until you say so.";
+    toggle(ui, &mut cx.settings.check_updates, "Tell me about updates", detail);
     let detail = "Only needed while the repository is private.";
     setting(ui, "GitHub token", detail, |ui| {
         let edit = egui::TextEdit::singleline(&mut cx.settings.update_token).password(true).desired_width(300.0);
@@ -131,18 +133,19 @@ fn updates(ui: &mut Ui, cx: &mut Cx) {
     });
     ui.horizontal(|ui| {
         let found = &cx.updates.found;
-        if let Some(update) = cx.updates.available() {
-            match cx.updates.progress() {
-                Some(done) => {
+        if let Some((update, step)) = cx.updates.next() {
+            let (button, note) = match step {
+                Step::Downloading(done) => {
                     ui.colored_label(theme::accent(), format!("Downloading {:.0}%", done * 100.0));
+                    return;
                 }
-                None => {
-                    if ui.button(format!("Update to {}", update.version)).clicked() {
-                        cx.actions.push(Action::InstallUpdate);
-                    }
-                    ui.colored_label(theme::MUTED, "The app closes and opens again.");
-                }
+                Step::Download => ("Download", "Only downloads it. You install it afterwards."),
+                Step::Install => ("Install", "The app closes and opens again."),
+            };
+            if ui.button(format!("{button} {}", update.version)).clicked() {
+                cx.actions.push(Action::Update);
             }
+            ui.colored_label(theme::MUTED, note);
             return;
         }
         if ui.add_enabled(!found.is_loading(), egui::Button::new("Check now")).clicked() {

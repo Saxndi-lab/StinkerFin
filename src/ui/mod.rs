@@ -53,7 +53,8 @@ pub enum Action {
     ForgetSeerr,
     SaveSettings,
     CheckForUpdate,
-    InstallUpdate,
+    /// Download the new version, or install it once it is here.
+    Update,
     SignOut,
     /// Sign in with one more account.
     AddAccount,

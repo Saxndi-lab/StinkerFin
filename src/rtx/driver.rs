@@ -36,13 +36,20 @@ fn check() -> Result<GameHdr, String> {
 #[cfg(windows)]
 fn check() -> Result<GameHdr, String> {
     // SAFETY: the functions and structures are the ones in NVIDIA's nvapi.h.
-    let done = unsafe { profile::switch_off() };
+    let done = unsafe { profile::change(false) };
     done.map_err(|e| {
         format!(
             "NVIDIA's RTX HDR for games is on for StinkerFin and couldn't be switched off ({e}). \
              You can do it in the NVIDIA app under Graphics > Program Settings."
         )
     })
+}
+
+/// Takes the app's profile out of the driver, for the uninstaller.
+#[cfg(windows)]
+pub fn forget_app() -> bool {
+    // SAFETY: as above.
+    unsafe { profile::change(true) }.is_ok()
 }
 
 #[cfg(windows)]
@@ -126,7 +133,8 @@ mod profile {
         if status == 0 { Ok(()) } else { Err(format!("{what}: {status}")) }
     }
 
-    pub unsafe fn switch_off() -> Result<GameHdr, String> {
+    /// Switches RTX HDR off for the app, or removes what is known about it.
+    pub unsafe fn change(remove: bool) -> Result<GameHdr, String> {
         unsafe {
             let Ok(lib) = Library::load_with_flags("nvapi64.dll", LOAD_LIBRARY_SEARCH_SYSTEM32) else {
                 return Ok(GameHdr::Missing);
@@ -154,6 +162,7 @@ mod profile {
             let find_profile = function!(0x7E4A_9A0B, Handle, *const Text, *mut Handle);
             let create_profile = function!(0xCC17_6068, Handle, *mut Profile, *mut Handle);
             let create_application = function!(0x4347_A9DE, Handle, Handle, *mut Application);
+            let delete_profile = function!(0x1709_3206, Handle, Handle);
             let get_setting = function!(0x73BF_8338, Handle, Handle, u32, *mut Setting);
             let set_setting = function!(0x577D_D202, Handle, Handle, *mut Setting);
 
@@ -169,6 +178,14 @@ mod profile {
             let switch = || {
                 if load_settings(session) != 0 {
                     return Ok(GameHdr::Missing);
+                }
+                if remove {
+                    let mut own = null_mut();
+                    if find_profile(session, &*text(APP_NAME), &mut own) == 0 {
+                        check("removing", delete_profile(session, own))?;
+                        check("saving", save_settings(session))?;
+                    }
+                    return Ok(GameHdr::Off);
                 }
                 let path = std::env::current_exe().unwrap_or_default();
                 let mut app = empty::<Application>();

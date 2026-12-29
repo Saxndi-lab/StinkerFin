@@ -31,7 +31,8 @@ use crate::ui::syncplay::Groups;
 use crate::ui::theme::{self, Weight, font, icon_font};
 use crate::ui::widgets::{icon_button, icon_text};
 use crate::ui::{Action, Cx, settings};
-use crate::update::{self, Updater};
+use crate::start;
+use crate::update::{self, Step, Updater};
 
 const LOOK_AGAIN: Duration = Duration::from_secs(20);
 
@@ -88,6 +89,7 @@ pub struct App {
     title_bar: Option<u32>,
     toast: Option<(String, f64)>,
     game_hdr: Load<GameHdr>,
+    first_frame: bool,
 }
 
 /// The page to sign in on, with the accounts that still are.
@@ -221,12 +223,12 @@ impl App {
         theme::install(ctx);
         ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
         let config = Config::load();
-        // The installer of the last update.
-        let _ = std::fs::remove_dir_all(crate::config::data_dir().join("update"));
+        start::note("Settings loaded");
+        update::tidy();
         theme::apply(ctx, &config.settings.look);
         let repaint = ctx.clone();
         let discord = Discord::new(move || repaint.request_repaint());
-        discord.configure(config.settings.discord);
+        discord.configure(config.settings.discord && !start::is_safe());
         let mut app = Self {
             screen: Screen::Login(Box::new(login(&config))),
             config,
@@ -243,8 +245,9 @@ impl App {
             title_bar: None,
             toast: None,
             game_hdr: Load::default(),
+            first_frame: true,
         };
-        if app.config.settings.no_game_hdr {
+        if app.config.settings.no_game_hdr && !start::is_safe() {
             app.game_hdr.reload(ctx, rtx::keep_game_hdr_off);
         }
         if app.config.settings.couch {
@@ -411,7 +414,11 @@ impl App {
                 self.config.save();
             }
             Action::CheckForUpdate => self.updates.check(ctx, &self.config.settings.update_token),
-            Action::InstallUpdate => self.updates.install(ctx, &self.config.settings.update_token),
+            Action::Update => match self.updates.go_on(ctx, &self.config.settings.update_token) {
+                Ok(true) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Ok(false) => {}
+                Err(e) => self.show_toast(ctx, e),
+            },
             Action::OpenTitle(title) => main.push(Page::Title(Box::new(TitlePage::new(*title)))),
             Action::Requested => {
                 main.home.reload_missing();
@@ -520,7 +527,7 @@ impl App {
             actions: vec![],
         };
         if update {
-            cx.actions.push(Action::InstallUpdate);
+            cx.actions.push(Action::Update);
         }
         let ask = self.cast.as_ref().and_then(|cast| self.cast_bar.ui(ui, &mut cx, cast));
         let deep = main.stack.len() > 2;
@@ -746,7 +753,7 @@ fn sidebar(
             }
             ui.add_space(14.0);
             let settings_on = matches!(current, Page::Settings);
-            let below = 190.0 + 46.0 * (updates.available().is_some() as u8 + couch as u8) as f32;
+            let below = 190.0 + 46.0 * (updates.next().is_some() as u8 + couch as u8) as f32;
             let room = (ui.available_height() - below).max(60.0);
             egui::ScrollArea::vertical().max_height(room).auto_shrink([false, false]).show(ui, |ui| {
                 for view in main.views() {
@@ -756,10 +763,11 @@ fn sidebar(
                     }
                 }
             });
-            if let Some(found) = updates.available() {
-                let label = match updates.progress() {
-                    Some(done) => format!("Updating {:.0}%", done * 100.0),
-                    None => format!("Update to {}", found.version),
+            if let Some((found, step)) = updates.next() {
+                let label = match step {
+                    Step::Download => format!("Download {}", found.version),
+                    Step::Downloading(done) => format!("Downloading {:.0}%", done * 100.0),
+                    Step::Install => format!("Install {}", found.version),
                 };
                 update = nav(ui, icon::ARROW_CIRCLE_UP, &label, true, compact);
             }
@@ -849,12 +857,10 @@ impl eframe::App for App {
         self.watch_cast(ctx);
         self.follow_group(ctx);
         let s = &self.config.settings;
-        match self.updates.tick(ctx, s.check_updates, &s.update_token).map(|i| i.and_then(|i| update::start(&i))) {
-            Some(Ok(())) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Some(Err(e)) => self.show_toast(ctx, e),
-            None => {}
+        if let Some(news) = self.updates.tick(ctx, s.check_updates, &s.update_token) {
+            self.show_toast(ctx, news);
         }
-        if self.updates.progress().is_some() {
+        if matches!(self.updates.next(), Some((_, Step::Downloading(_)))) {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
         match &self.player {
@@ -910,12 +916,22 @@ impl eframe::App for App {
                 self.show_toast(&ctx, news);
             }
         }
-        if self.title_bar != theme::title_bar() {
+        if self.title_bar != theme::title_bar() && !start::is_safe() {
             self.title_bar = theme::title_bar();
             colour_title_bar(self.window, self.title_bar);
         }
         self.draw_toast(&ctx);
         self.couch.end(&ctx);
+        if self.first_frame {
+            self.first_frame = false;
+            start::note("First frame");
+            if start::is_safe() {
+                let text = "The last start failed, so Discord, the graphics driver's extras and a few other things are off until you open the app again.";
+                self.show_toast(&ctx, text.into());
+            }
+            ctx.request_repaint_after(Duration::from_secs(7));
+        }
+        start::check();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

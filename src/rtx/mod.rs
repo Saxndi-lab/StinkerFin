@@ -20,6 +20,8 @@ mod nvidia;
 mod rife;
 
 pub use card::{Card, card};
+#[cfg(windows)]
+pub use driver::forget_app;
 pub use driver::{GameHdr, game_hdr, keep_game_hdr_off};
 pub use files::{Fetching, LICENSE, download_size, fetch, fetching, ready};
 pub use rife::close;

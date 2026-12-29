@@ -4,7 +4,20 @@ What changed for people who use the app, newest version first. The section of a 
 the text of its release page. Headings, where there is something to say: Added, Changed, Fixed,
 Removed, and Known limits. The release pages of versions before 0.5.0 were added afterwards.
 
+## 0.5.2 (2026-12-29)
+
+### Changed
+- Updates only happen when you start them. The app tells you about a new version, "Download" fetches it, and "Install" installs it when it suits you. Before, one click did all of it and restarted the app as soon as the download was done.
+- A downloaded update stays ready to install, even after the app was closed.
+- Uninstalling removes everything: settings, sign-ins, downloads, the profile in NVIDIA's driver, a pin on the taskbar, and the entries that Windows keeps in the registry about the app and its setup. Only downloads in a folder that you chose yourself stay.
+- If the app can't start, it says so and why, and writes it to start.txt in its data folder. The next start then leaves out what is most likely to cause trouble, such as DirectX 12.
+
+### Fixed
+- The app closed again right after starting on Windows, in the first downloads of 0.5.0 and 0.5.1. A fault in a new version of the Rust compiler damaged them while they were built on GitHub. The build now stays on a version that works, and stops if a program has this damage.
+
 ## 0.5.1 (2026-12-29)
+
+The first downloads of this version closed again right after starting on Windows. They were replaced with a working build on 2026-12-29. If yours doesn't open, download it again and install it over the old one.
 
 ### Added
 - Upscaling, frame generation and HDR from normal video on AMD cards, and mostly on Intel and older NVIDIA cards too. The "AI" button in the player opens the menu. Upscaling uses AMD's FSR or the open AI model ArtCNN, frame generation uses RIFE or AMD's own.
@@ -22,6 +35,8 @@ Removed, and Known limits. The release pages of versions before 0.5.0 were added
 - AMD's own frame generation always doubles. For 4x and 6x the app uses RIFE, which is heavier.
 
 ## 0.5.0 (2026-12-28)
+
+The first downloads of this version closed again right after starting on Windows. They were replaced with a working build on 2026-12-29. If yours doesn't open, download it again and install it over the old one.
 
 ### Added
 - Frame generation for RTX 20 and 30 cards. NVIDIA's own only runs on RTX 40 and later, so older cards use the open model RIFE, which comes with the app.

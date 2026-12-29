@@ -3,7 +3,7 @@
 //! Like the Jellyfin client, `check` and `download` block and belong on a worker thread.
 
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -104,16 +104,55 @@ fn check(token: &str) -> Result<Option<Update>, String> {
     Ok(newest(releases, version(env!("CARGO_PKG_VERSION")).unwrap_or_default()))
 }
 
-/// Fetches the installer and makes sure that it is complete and unchanged.
-fn download(update: &Update, token: &str, done: &AtomicU64) -> Result<PathBuf, String> {
-    let body = request(&update.url, token, "application/octet-stream", Duration::from_secs(3600))?;
-    let dir = data_dir().join("update");
-    // Also clears away the installers of earlier updates.
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(format!("{}-Setup-{}.exe", crate::APP_NAME, update.version));
-    let mut file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+fn folder() -> PathBuf {
+    data_dir().join("update")
+}
+
+fn installer(version: &str) -> PathBuf {
+    folder().join(format!("{}-Setup-{version}.exe", crate::APP_NAME))
+}
+
+/// Clears away the installers of versions that are installed by now, and what is incomplete.
+pub fn tidy() {
+    let current = version(env!("CARGO_PKG_VERSION"));
+    let keep = |path: &Path| {
+        let name = path.file_stem().and_then(|n| n.to_str()).and_then(|n| n.rsplit_once('-'));
+        path.extension().is_some_and(|e| e == "exe") && name.and_then(|(_, v)| version(v)) > current
+    };
+    for file in std::fs::read_dir(folder()).into_iter().flatten().flatten() {
+        if !keep(&file.path()) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+}
+
+/// Whether a file is what GitHub lists.
+fn is_intact(path: &Path, sha256: &str) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else { return false };
     let mut sum = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
+    let mut buffer = vec![0; 128 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => sum.update(&buffer[..n]),
+            Err(_) => return false,
+        }
+    }
+    sum.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect::<String>() == sha256
+}
+
+/// Fetches the installer and makes sure that it is complete and unchanged.
+fn download(update: &Update, token: &str, done: &AtomicU64) -> Result<String, String> {
+    let path = installer(&update.version);
+    // From before the app was closed.
+    if is_intact(&path, &update.sha256) {
+        return Ok(update.version.clone());
+    }
+    let body = request(&update.url, token, "application/octet-stream", Duration::from_secs(3600))?;
+    let _ = std::fs::remove_dir_all(folder());
+    std::fs::create_dir_all(folder()).map_err(|e| e.to_string())?;
+    let part = path.with_extension("part");
+    let mut file = std::fs::File::create(&part).map_err(|e| e.to_string())?;
     let mut from = body.into_reader();
     let mut buffer = vec![0; 128 * 1024];
     loop {
@@ -121,38 +160,52 @@ fn download(update: &Update, token: &str, done: &AtomicU64) -> Result<PathBuf, S
         if n == 0 {
             break;
         }
-        sum.update(&buffer[..n]);
         file.write_all(&buffer[..n]).map_err(|e| format!("Couldn't save the update: {e}"))?;
         done.fetch_add(n as u64, Ordering::Relaxed);
     }
-    let sum: String = sum.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
-    if sum != update.sha256 {
-        let _ = std::fs::remove_file(&path);
+    drop(file);
+    if !is_intact(&part, &update.sha256) {
+        let _ = std::fs::remove_file(&part);
         return Err("The update arrived damaged. Try again.".into());
     }
-    Ok(path)
+    std::fs::rename(&part, &path).map_err(|e| format!("Couldn't save the update: {e}"))?;
+    Ok(update.version.clone())
 }
 
+/// What the user can do about a new version, or is waiting for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Download,
+    /// From 0 to 1.
+    Downloading(f32),
+    Install,
+}
+
+/// Only looks for new versions by itself. Downloading and installing are up to the user,
+/// each on its own.
 #[derive(Default)]
 pub struct Updater {
     pub found: Load<Option<Update>>,
-    installer: Load<PathBuf>,
+    /// The version whose installer is here.
+    fetched: Load<String>,
     done: Arc<AtomicU64>,
     checked: Option<Instant>,
 }
 
 impl Updater {
-    /// Checks now and then, and returns the installer once it has to be started, or why
-    /// there is none.
-    pub fn tick(&mut self, ctx: &egui::Context, on: bool, token: &str) -> Option<Result<PathBuf, String>> {
+    /// Checks now and then. Returns what to tell the user once a download has ended.
+    pub fn tick(&mut self, ctx: &egui::Context, on: bool, token: &str) -> Option<String> {
         self.found.poll();
         if on && self.checked.is_none_or(|at| at.elapsed() > CHECK_EVERY) {
             self.check(ctx, token);
         }
-        if !self.installer.poll() {
+        if !self.fetched.poll() {
             return None;
         }
-        self.installer.value.take().map(Ok).or(self.installer.error.take().map(Err))
+        self.fetched.error.take().or_else(|| {
+            let version = self.fetched.value.as_ref()?;
+            Some(format!("{} {version} is downloaded. Install it whenever you like.", crate::APP_NAME))
+        })
     }
 
     pub fn check(&mut self, ctx: &egui::Context, token: &str) {
@@ -161,31 +214,43 @@ impl Updater {
         self.found.reload(ctx, move || check(&token));
     }
 
-    pub fn available(&self) -> Option<&Update> {
-        self.found.value.as_ref()?.as_ref()
+    /// The new version, and what comes next for it.
+    pub fn next(&self) -> Option<(&Update, Step)> {
+        let update = self.found.value.as_ref()?.as_ref()?;
+        let step = if self.fetched.is_loading() {
+            Step::Downloading((self.done.load(Ordering::Relaxed) as f32 / update.size.max(1) as f32).min(1.0))
+        } else if self.fetched.value.as_ref() == Some(&update.version) {
+            Step::Install
+        } else {
+            Step::Download
+        };
+        Some((update, step))
     }
 
-    pub fn install(&mut self, ctx: &egui::Context, token: &str) {
-        let Some(update) = self.available().cloned().filter(|_| !self.installer.is_loading()) else { return };
-        self.done = Arc::default();
-        let (done, token) = (self.done.clone(), token.to_owned());
-        self.installer.reload(ctx, move || download(&update, &token, &done));
+    /// The user wants the next step. Returns whether the installer was started, which waits
+    /// for this app to close and opens it again afterwards.
+    pub fn go_on(&mut self, ctx: &egui::Context, token: &str) -> Result<bool, String> {
+        let Some((update, step)) = self.next().map(|(update, step)| (update.clone(), step)) else { return Ok(false) };
+        match step {
+            Step::Downloading(_) => Ok(false),
+            Step::Download => {
+                self.done = Arc::default();
+                let (done, token) = (self.done.clone(), token.to_owned());
+                self.fetched.reload(ctx, move || download(&update, &token, &done));
+                Ok(false)
+            }
+            Step::Install => {
+                let path = installer(&update.version);
+                // It may have been here for a while.
+                if !is_intact(&path, &update.sha256) {
+                    self.fetched = Load::default();
+                    return Err("The downloaded update is damaged. Download it again.".into());
+                }
+                let started = std::process::Command::new(&path).args(["/S", "/UPDATE"]).spawn();
+                started.map(|_| true).map_err(|e| format!("Couldn't start the update: {e}"))
+            }
+        }
     }
-
-    /// From 0 to 1 while the installer is downloading.
-    pub fn progress(&self) -> Option<f32> {
-        let size = self.available()?.size.max(1);
-        self.installer.is_loading().then(|| (self.done.load(Ordering::Relaxed) as f32 / size as f32).min(1.0))
-    }
-}
-
-/// Starts the installer, which waits for this app to close and opens it again afterwards.
-pub fn start(installer: &std::path::Path) -> Result<(), String> {
-    std::process::Command::new(installer)
-        .args(["/S", "/UPDATE"])
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Couldn't start the update: {e}"))
 }
 
 #[cfg(test)]
@@ -198,6 +263,25 @@ mod tests {
         assert_eq!(version("Early-On"), None);
         assert_eq!(version("1.2"), None);
         assert!(version(env!("CARGO_PKG_VERSION")).is_some());
+    }
+
+    #[test]
+    fn each_step_waits_for_the_user() {
+        let update = Update { version: "9.0.0".into(), size: 200, ..Default::default() };
+        let mut updates = Updater::default();
+        assert!(updates.next().is_none());
+        updates.found.value = Some(Some(update));
+        updates.checked = Some(Instant::now());
+        // Nothing starts by itself.
+        let ctx = egui::Context::default();
+        assert_eq!(updates.tick(&ctx, true, ""), None);
+        assert_eq!(updates.next().unwrap().1, Step::Download);
+        updates.fetched.value = Some("9.0.0".into());
+        assert_eq!(updates.tick(&ctx, true, ""), None);
+        assert_eq!(updates.next().unwrap().1, Step::Install);
+        // An even newer version has to be downloaded first.
+        updates.found.value = Some(Some(Update { version: "9.0.1".into(), ..Default::default() }));
+        assert_eq!(updates.next().unwrap().1, Step::Download);
     }
 
     #[test]

@@ -15,6 +15,7 @@ mod pad;
 mod player;
 mod rtx;
 mod seerr;
+mod start;
 mod syncplay;
 mod tasks;
 mod ui;
@@ -29,9 +30,15 @@ pub const MIN_SIZE: [f32; 2] = [640.0, 480.0];
 const RENDERER: &str = "STINKERFIN_RENDERER";
 
 fn main() {
+    // The uninstaller asks for this, because the driver's settings aren't within its reach.
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--forget") {
+        std::process::exit(!rtx::forget_app() as i32);
+    }
+    start::begin();
     rtx::init();
     mpv::preload();
-    let compatible = std::env::var(RENDERER).is_ok_and(|v| v == "opengl");
+    let compatible = start::is_safe() || std::env::var(RENDERER).is_ok_and(|v| v == "opengl");
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
     if cfg!(windows)
@@ -49,6 +56,7 @@ fn main() {
             ..usual(adapter)
         });
     }
+    start::note(if compatible { "Opening the window with OpenGL" } else { "Opening the window with Direct3D 12" });
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
@@ -64,10 +72,17 @@ fn main() {
     let result = eframe::run_native(APP_NAME, options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))));
     if let Err(e) = result {
         eprintln!("{e}");
+        start::note(&e.to_string());
         // Without a working Direct3D or Vulkan driver, start again with OpenGL.
         // A new process is needed because a window event loop can't be reused.
-        if !compatible && let Ok(exe) = std::env::current_exe() {
+        if compatible {
+            start::tell(&format!("The graphics driver doesn't work: {e}"));
+        } else if let Ok(exe) = std::env::current_exe() {
+            // This wasn't the app's fault, so the new one can do everything.
+            start::end();
             let _ = std::process::Command::new(exe).env(RENDERER, "opengl").spawn();
         }
+        return;
     }
+    start::end();
 }

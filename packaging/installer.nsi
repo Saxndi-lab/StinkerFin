@@ -4,6 +4,7 @@ Target amd64-unicode
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "FileFunc.nsh"
+!include "Win\COM.nsh"
 
 !define NAME "StinkerFin"
 !define UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
@@ -135,8 +136,97 @@ Section
   WriteRegDWORD HKCU "${UNINST}" "NoRepair" 1
 SectionEnd
 
+; What Windows itself notes about programs: which ones ran, how often, under which name. All of
+; it is per user, and only entries that name this app or its setup are removed.
+!define EXPLORER "Software\Microsoft\Windows\CurrentVersion\Explorer"
+!define COMPAT "Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags"
+!define SHORTCUTS "Software\Microsoft\Windows\CurrentVersion\UFH\SHC"
+
+; Sets $2 to something other than 0 if $1 contains the text.
+!macro Find TEXT
+  ${If} $2 P= 0
+    System::Call 'shlwapi::StrStrIW(w r1, w "${TEXT}") p .r2'
+  ${EndIf}
+!macroend
+
+; Whether the path in $1 is the app's, also under its first name, Tidefin.
+Function un.IsOwn
+  StrCpy $2 0
+  !insertmacro Find "\stinkerfin.exe"
+  !insertmacro Find "\StinkerFin.lnk"
+  !insertmacro Find "\StinkerFin-Setup-"
+  !insertmacro Find "\StinkerFin\uninstall.exe"
+  !insertmacro Find "\tidefin.exe"
+  !insertmacro Find "\Tidefin.lnk"
+  !insertmacro Find "\Tidefin-Setup-"
+  !insertmacro Find "\Tidefin\uninstall.exe"
+  ; This uninstaller runs from a temporary copy.
+  !insertmacro Find "$EXEPATH"
+  ; The same, with each letter moved by 13 places, as in UserAssist.
+  !insertmacro Find "\fgvaxresva.rkr"
+  !insertmacro Find "\FgvaxreSva.yax"
+  !insertmacro Find "\FgvaxreSva-Frghc-"
+  !insertmacro Find "\FgvaxreSva\havafgnyy.rkr"
+  !insertmacro Find "\gvqrsva.rkr"
+  !insertmacro Find "\Gvqrsva.yax"
+  !insertmacro Find "\Gvqrsva-Frghc-"
+  !insertmacro Find "\Gvqrsva\havafgnyy.rkr"
+FunctionEnd
+
+; Goes through the values of the key $9. The path is their name, or with $8 = 1 their first text.
+Function un.Forget
+  StrCpy $0 0
+  ${Do}
+    ClearErrors
+    EnumRegValue $3 HKCU "$9" $0
+    ${If} ${Errors}
+    ${OrIf} $3 == ""
+      ${Break}
+    ${EndIf}
+    StrCpy $1 $3
+    ${If} $8 = 1
+      ; NSIS can't read lists of texts.
+      StrCpy $1 ""
+      System::Call 'advapi32::RegGetValueW(p 0x80000001, w r9, w r3, i 0x20, p 0, w .r1, *i 2048) i .r2'
+    ${EndIf}
+    Call un.IsOwn
+    ${If} $2 P<> 0
+      ClearErrors
+      DeleteRegValue HKCU "$9" "$3"
+      ${IfNot} ${Errors}
+        ; The next one has taken its place.
+        ${Continue}
+      ${EndIf}
+    ${EndIf}
+    IntOp $0 $0 + 1
+  ${Loop}
+FunctionEnd
+
+!macro Forget KEY TEXTS
+  StrCpy $9 "${KEY}"
+  StrCpy $8 ${TEXTS}
+  Call un.Forget
+!macroend
+
+; Takes the app off the taskbar and the start menu, if it was pinned there.
+!macro Unpin SHORTCUT
+  !insertmacro ComHlpr_CreateInProcInstance ${CLSID_StartMenuPin} ${IID_IStartMenuPinnedList} r0 ""
+  ${If} $0 P<> 0
+    System::Call 'SHELL32::SHCreateItemFromParsingName(w "${SHORTCUT}", p 0, g "${IID_IShellItem}", *p 0 r1)'
+    ${If} $1 P<> 0
+      ${IStartMenuPinnedList::RemoveFromList} $0 '(r1)'
+      ${IUnknown::Release} $1 ""
+    ${EndIf}
+    ${IUnknown::Release} $0 ""
+  ${EndIf}
+!macroend
+
 Section "Uninstall"
   !insertmacro WaitUntilClosed "$INSTDIR\stinkerfin.exe" "${NAME}"
+  ; The profile in NVIDIA's driver, which only the app itself can remove. Not for long, in case
+  ; the app can't start.
+  nsExec::Exec /TIMEOUT=15000 '"$INSTDIR\stinkerfin.exe" --forget'
+  Pop $0
   ; Only files this installer created, in case the folder holds anything else.
   Delete "$INSTDIR\stinkerfin.exe"
   Delete "$INSTDIR\libmpv-2.dll"
@@ -155,14 +245,24 @@ Section "Uninstall"
   RMDir "$INSTDIR\shaders"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
+  !insertmacro Unpin "$SMPROGRAMS\${NAME}.lnk"
   Delete "$SMPROGRAMS\${NAME}.lnk"
   DeleteRegKey HKCU "${UNINST}"
-  ; Settings, the saved sign-in and cached artwork.
-  RMDir /r "$LOCALAPPDATA\${NAME}\images"
-  RMDir /r "$LOCALAPPDATA\${NAME}\update"
-  RMDir /r "$LOCALAPPDATA\${NAME}\offline"
-  RMDir /r "$LOCALAPPDATA\${NAME}\nvidia"
-  Delete "$LOCALAPPDATA\${NAME}\config.json"
-  Delete "$LOCALAPPDATA\${NAME}\config.json.tmp"
-  RMDir "$LOCALAPPDATA\${NAME}"
+  !insertmacro Forget "Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache" 0
+  !insertmacro Forget "${EXPLORER}\FeatureUsage\AppSwitched" 0
+  !insertmacro Forget "${EXPLORER}\FeatureUsage\AppLaunch" 0
+  !insertmacro Forget "${EXPLORER}\FeatureUsage\AppBadgeUpdated" 0
+  !insertmacro Forget "${EXPLORER}\FeatureUsage\ShowJumpView" 0
+  !insertmacro Forget "${EXPLORER}\FeatureUsage\TrayButtonClicked" 0
+  !insertmacro Forget "${EXPLORER}\UserAssist\{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}\Count" 0
+  !insertmacro Forget "${EXPLORER}\UserAssist\{F4E57C4B-2036-45F0-A9AB-443BCFE33D9F}\Count" 0
+  !insertmacro Forget "${COMPAT}\Compatibility Assistant\Store" 0
+  !insertmacro Forget "${COMPAT}\Compatibility Assistant\Persisted" 0
+  !insertmacro Forget "${COMPAT}\Layers" 0
+  !insertmacro Forget "Software\Microsoft\DirectX\UserGpuPreferences" 0
+  !insertmacro Forget "${SHORTCUTS}" 1
+  ; Settings, the saved sign-ins, cached artwork and downloads. Downloads in a folder that the
+  ; user has chosen stay, because other files are there as well.
+  SetOutPath "$TEMP"
+  RMDir /r "$LOCALAPPDATA\${NAME}"
 SectionEnd

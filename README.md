@@ -123,21 +123,20 @@ On the pages of titles to request, Seerr looks up the scores: IMDb and Rotten To
 
 ## Updates
 
-StinkerFin looks for a newer release of this repository when it starts, and offers it in the sidebar. It downloads the installer, compares its checksum with the one GitHub lists, installs it and opens again.
+StinkerFin looks for a newer release of this repository when it starts and twice a day, and only says so in the sidebar and in Settings > Updates. "Download" there fetches the installer and compares its checksum with the one GitHub lists. "Install" then closes the app, installs the new version and opens it again. Neither happens by itself. "Tell me about updates" in the settings stops the app from looking.
 
-To publish a version, raise it in `Cargo.toml`, describe it in `CHANGELOG.md`, and push to `main`, in a commit that doesn't change `.github/workflows`, because GitHub refuses to publish such a commit. GitHub then tests and builds it, and publishes a release with that text and the installer as an `.exe` and a `.zip`. Actions > Release > Run workflow does the same by hand. While the repository is private, the app needs a token to see the releases: create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) that has only this repository and only "Contents: Read-only", and paste it in Settings > Updates.
+To publish a version, raise it in `Cargo.toml`, describe it in `CHANGELOG.md`, and push to `main`, in a commit that doesn't change `.github/workflows`, because GitHub refuses to publish such a commit. GitHub then tests and builds it, starts it on a Windows machine, and publishes a release with that text and the installer as an `.exe` and a `.zip`. Actions > Release > Run workflow does the same by hand. While the repository is private, the app needs a token to see the releases: create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) that has only this repository and only "Contents: Read-only", and paste it in Settings > Updates.
 
 ## Building
 
-The installer is built on Linux (or WSL):
+The installer is built on Linux (or WSL), with [rustup](https://rustup.rs) for the version of Rust that `rust-toolchain.toml` names:
 
 ```sh
-rustup target add x86_64-pc-windows-gnu
 sudo apt install mingw-w64 nsis p7zip-full curl cmake ninja-build
 packaging/build.sh      # writes dist/StinkerFin-Setup-<version>.exe
 ```
 
-`cargo test` runs the unit tests. On Linux, `cargo run` works for development when `libmpv2` is installed.
+`cargo test` runs the unit tests, and `packaging/try.ps1 <installer>` tries an installer on Windows. It uninstalls StinkerFin at the end, with its settings. On Linux, `cargo run` works for development when `libmpv2` is installed.
 
 ## Code map
 
