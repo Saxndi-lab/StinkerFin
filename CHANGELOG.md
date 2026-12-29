@@ -1,0 +1,115 @@
+# Changelog
+
+What changed for people who use the app, newest version first. The section of a version is
+the text of its release page. Headings, where there is something to say: Added, Changed, Fixed,
+Removed, and Known limits.
+
+## 0.5.0 (2026-12-28)
+
+### Added
+- Frame generation for RTX 20 and 30 cards. NVIDIA's own only runs on RTX 40 and later, so older cards use the open model RIFE, which comes with the app.
+- "Method" in the frame generation menu lets RTX 40 and 50 cards use RIFE as well.
+
+### Changed
+- The RTX menu detects the graphics card and only offers what it can do.
+- RTX 20 and 30 cards download about 50 MB from NVIDIA instead of 236 MB.
+
+### Known limits
+- RIFE is heavier than NVIDIA's frame generation and has not been tested on a real RTX 20 or 30 card yet. Start with 2×, and set "Quality" to "Fast" if the frame rate overlay says that it is too much for the card.
+
+## 0.4.2 (2026-12-27)
+
+### Added
+- A switch in Settings > Video for the fix below.
+
+### Fixed
+- NVIDIA's RTX HDR for games could change the colors of the library when it was on for all programs. StinkerFin now switches it off for its own window.
+
+## 0.4.1 (2026-12-27)
+
+### Changed
+- The app starts faster, and the home page, posters and videos load sooner.
+- Downloaded movies and shows play with less memory.
+- Posters that are out of sight take less graphics memory during a video.
+
+### Fixed
+- NVIDIA's effects kept running in the background after they were switched off, until the video ended.
+- Looking for servers on the network slowed down the start, even when already signed in.
+
+## 0.4.0 (2026-12-27)
+
+### Added
+- Downloads to this PC, with playback and progress without the server.
+- An RTX menu of its own in the player, with named upscaling levels.
+- NVIDIA frame generation at 2×, 4× and 6×, and an overlay with the original and the generated frame rate.
+- Couch mode: a large full screen view for a gamepad, a remote control or the arrow keys, with an on-screen keyboard.
+
+### Fixed
+- Settings that can't be read no longer cost the sign-in.
+
+## 0.3.2 (2026-12-27)
+
+### Added
+- Subtitle timing, and a search for more subtitles through the server's plugins.
+- NVIDIA RTX upscaling and RTX HDR in the player.
+- A mini player that stays above other windows.
+- Suggestions on the home page for titles that can be requested.
+- Updates from the releases on GitHub.
+
+### Changed
+- Tidefin is now called StinkerFin. The installer replaces Tidefin and keeps its settings and sign-in.
+
+## 0.3.1 (2026-12-27)
+
+### Added
+- Arrows and dots to click through up to 16 suggestions at the top of the home page.
+- More suggestion rows: because you watched, favorite genres, and top rated.
+
+## 0.3.0 (2026-12-27)
+
+### Added
+- A downloads page with the progress of requested titles from Radarr and Sonarr.
+- Casting to other Jellyfin apps and to Chromecasts.
+- SyncPlay, to watch together with others.
+
+## 0.2.5 (2026-12-27)
+
+### Added
+- IMDb and Rotten Tomatoes scores on titles that can be requested.
+
+## 0.2.4 (2026-12-27)
+
+### Added
+- A choice of quality for requests, from the profiles in Seerr.
+
+## 0.2.3 (2026-12-26)
+
+### Added
+- Requests for movies and shows through Seerr.
+- A customizable home page, with a suggestion at the top.
+
+## 0.2.2 (2026-12-26)
+
+### Added
+- Actor pages with a biography and their titles in the library.
+- IMDb and Rotten Tomatoes scores, languages, file size and bitrate on the detail page.
+
+## 0.2.1 (2026-12-26)
+
+### Changed
+- The streaming quality is now chosen in the player instead of the settings, and keeps the position, audio track and subtitles.
+
+### Fixed
+- Converted video played nothing when it was started partway through.
+
+## 0.2.0 (2026-12-26)
+
+### Added
+- What you are watching as a status on Discord.
+- Drop-downs for audio track and subtitles on the detail page.
+
+## 0.1.0 (2026-12-26)
+
+### Added
+- The first version: sign-in with a password or Quick Connect, home page, libraries, search, detail pages and settings.
+- A player with track menus, seek previews, intro skipping and progress sync.

@@ -1,11 +1,12 @@
 # Builds the installer and publishes it as a release, which StinkerFin updates itself from.
-# Runs by itself when a new version in Cargo.toml reaches main. Actions > Release > Run workflow does it by hand.
+# Runs by itself when a new version in Cargo.toml reaches main. The text of the release page is the
+# version's section in CHANGELOG.md, and changing that later changes the page. Actions > Release > Run workflow does it by hand.
 name: Release
 
 on:
   push:
     branches: [main]
-    paths: [Cargo.toml, .github/workflows/release.yml]
+    paths: [Cargo.toml, CHANGELOG.md, .github/workflows/release.yml]
   workflow_dispatch:
 
 permissions:
@@ -28,10 +29,12 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          packaging/release-notes.sh "$version" > "$RUNNER_TEMP/notes.md"
           # Asks for the list, so a failed request stops here and doesn't look like a new version.
           tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
           if grep -qxF "v$version" <<<"$tags"; then
-            echo "::notice::v$version is released already. Raise the version in Cargo.toml to publish a new one."
+            gh release edit "v$version" --notes-file "$RUNNER_TEMP/notes.md"
+            echo "::notice::v$version is out already, so only its notes were updated. Raise the version in Cargo.toml to publish a new one."
           else
             echo "new=true" >> "$GITHUB_OUTPUT"
           fi
@@ -56,4 +59,4 @@ jobs:
           # Some browsers and apps refuse to download an .exe, so there is a ZIP as well.
           zip "$file.zip" "$file.exe"
           # Only visible once both files are up, because the app looks for the .exe.
-          gh release create "v$VERSION" "$file.exe" "$file.zip" --target "$GITHUB_SHA" --title "StinkerFin $VERSION" --generate-notes
+          gh release create "v$VERSION" "$file.exe" "$file.zip" --target "$GITHUB_SHA" --title "StinkerFin $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
