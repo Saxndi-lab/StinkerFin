@@ -44,6 +44,8 @@ pub enum Action {
     NotNext(Item),
     /// Keep every episode of this show on this PC, or only the unwatched ones.
     DownloadShow(String, bool),
+    /// Asks the server for everything on the pages again.
+    Reload,
     /// Opens the list of what is on this PC.
     ShowOffline,
     /// A title from Seerr, which may not be in the library.

@@ -3,9 +3,11 @@
 //! Every call blocks, so it must run on a worker thread (see `tasks`), never on
 //! the UI thread.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::net::{IpAddr, UdpSocket};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
@@ -498,7 +500,12 @@ pub struct Client {
     pub user_id: String,
     pub token: String,
     device_id: String,
+    /// The server is slow to say what was started. Clones share what one of them found out.
+    slow_resume: Arc<AtomicBool>,
 }
+
+/// How long a server gets to say what was started, before it is asked in another way.
+const RESUME_WAIT: Duration = Duration::from_secs(4);
 
 pub fn make_agent(timeout: Duration) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig};
@@ -537,6 +544,32 @@ fn describe(err: ureq::Error) -> String {
     }
 }
 
+/// Whether the server is there, but can't cope with this request.
+fn is_overwhelmed(err: &ureq::Error) -> bool {
+    match err {
+        ureq::Error::StatusCode(code) => *code >= 500,
+        ureq::Error::Timeout(at) => !matches!(at, ureq::Timeout::Resolve | ureq::Timeout::Connect),
+        _ => false,
+    }
+}
+
+/// Leaves out titles that came before, by their numbers at The Movie Database and the like.
+fn without_copies(mut items: Vec<Item>) -> Vec<Item> {
+    let mut seen: HashSet<(String, String, String)> = HashSet::new();
+    items.retain(|item| {
+        let ids: Vec<_> = item
+            .provider_ids
+            .iter()
+            .filter(|(site, _)| ["tmdb", "imdb", "tvdb"].iter().any(|s| site.eq_ignore_ascii_case(s)))
+            .filter_map(|(site, id)| Some((item.kind.clone(), site.to_lowercase(), id.clone().filter(|id| !id.is_empty())?)))
+            .collect();
+        let new = !ids.iter().any(|id| seen.contains(id));
+        seen.extend(ids);
+        new
+    });
+    items
+}
+
 /// Whether an error means that there is no connection to the server, or that the server
 /// behind it is down.
 pub fn unreachable(error: &str) -> bool {
@@ -568,6 +601,7 @@ impl Client {
             user_id: String::new(),
             token: String::new(),
             device_id: device_id.to_owned(),
+            slow_resume: Default::default(),
         }
     }
 
@@ -607,14 +641,20 @@ impl Client {
     }
 
     pub fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T> {
-        let mut resp = self
-            .agent
-            .get(self.url(path, query))
-            .header("Authorization", self.auth_header())
-            .call()
-            .map_err(describe)?;
+        Self::parse(self.fetch(path, query, None).map_err(describe)?)
+    }
+
+    /// The bytes of an answer. `limit` replaces the usual time that a request may take.
+    fn fetch(&self, path: &str, query: &[(&str, &str)], limit: Option<Duration>) -> std::result::Result<Vec<u8>, ureq::Error> {
+        let mut request = self.agent.get(self.url(path, query)).header("Authorization", self.auth_header());
+        if limit.is_some() {
+            request = request.config().timeout_global(limit).build();
+        }
         // Large libraries exceed ureq's default 10 MB body limit.
-        let json = resp.body_mut().with_config().limit(256 * 1024 * 1024).read_to_vec().map_err(describe)?;
+        request.call()?.body_mut().with_config().limit(256 * 1024 * 1024).read_to_vec()
+    }
+
+    fn parse<T: DeserializeOwned>(json: Vec<u8>) -> Result<T> {
         // A lot faster than parsing while it arrives.
         serde_json::from_slice(&json).map_err(|e| format!("Unexpected answer from the server: {e}"))
     }
@@ -706,12 +746,43 @@ impl Client {
             .collect())
     }
 
+    /// What was started and not finished, the last one first.
     pub fn resume(&self) -> Result<Vec<Item>> {
-        let list: ItemList = self.get(
-            "/UserItems/Resume",
-            &[("userId", &self.user_id), ("limit", "20"), ("mediaTypes", "Video"), ("fields", ITEM_FIELDS)],
-        )?;
-        Ok(list.items)
+        if self.slow_resume.load(Ordering::Relaxed) {
+            return self.resume_by_filter();
+        }
+        let query = [("userId", self.user_id.as_str()), ("limit", "20"), ("mediaTypes", "Video"), ("fields", ITEM_FIELDS)];
+        match self.fetch("/UserItems/Resume", &query, Some(RESUME_WAIT)) {
+            Ok(json) => Ok(Self::parse::<ItemList>(json)?.items),
+            // Jellyswarrm 1.0 reads every title of every server for this, which takes minutes
+            // for large libraries, or fails while one of them changes.
+            Err(e) if is_overwhelmed(&e) => {
+                let items = self.resume_by_filter()?;
+                self.slow_resume.store(true, Ordering::Relaxed);
+                Ok(items)
+            }
+            Err(e) => Err(describe(e)),
+        }
+    }
+
+    /// The same as a search, which servers answer from what they know about the user.
+    fn resume_by_filter(&self) -> Result<Vec<Item>> {
+        let fields = format!("{ITEM_FIELDS},ProviderIds");
+        let query = [
+            ("userId", self.user_id.as_str()),
+            ("recursive", "true"),
+            ("filters", "IsResumable"),
+            ("mediaTypes", "Video"),
+            ("sortBy", "DatePlayed"),
+            ("sortOrder", "Descending"),
+            // More than needed, because the same title may be there from several servers.
+            ("limit", "40"),
+            ("fields", &fields),
+            NO_COUNT,
+        ];
+        let mut items = without_copies(self.get::<ItemList>("/Items", &query)?.items);
+        items.truncate(20);
+        Ok(items)
     }
 
     /// What the user finished last, the newest first.
@@ -1456,6 +1527,74 @@ mod tests {
         let ranked = rank_suggestions(vec![item("A", 7.5, "Horror"), seen, item("B", 6.5, "Drama")], &watched);
         let names: Vec<_> = ranked.iter().map(|i| i.name.as_str()).collect();
         assert_eq!(names, ["B", "A"]);
+    }
+
+    #[test]
+    fn copies_on_other_servers_are_left_out() {
+        let item = |name: &str, kind: &str, ids: &[(&str, &str)]| Item {
+            name: name.into(),
+            kind: kind.into(),
+            provider_ids: ids.iter().map(|(k, v)| (k.to_string(), Some(v.to_string()))).collect(),
+            ..Default::default()
+        };
+        let items = vec![
+            item("A [one]", "Movie", &[("Tmdb", "1"), ("Imdb", "tt1")]),
+            item("A [two]", "Movie", &[("Imdb", "tt1")]),
+            item("B", "Episode", &[("Tmdb", "1")]),
+            item("C", "Movie", &[("Tmdb", "")]),
+            item("D", "Movie", &[("Tmdb", ""), ("TmdbCollection", "1")]),
+        ];
+        let names: Vec<_> = without_copies(items).into_iter().map(|i| i.name).collect();
+        assert_eq!(names, ["A [one]", "B", "C", "D"]);
+    }
+
+    /// Answers requests as `answer` says for their first line, and `None` never.
+    fn stand_in(answer: fn(&str) -> Option<&'static str>) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut open = vec![];
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let lines: Vec<_> =
+                    BufReader::new(&stream).lines().map_while(|l| l.ok()).take_while(|l| !l.is_empty()).collect();
+                let _ = tx.send(lines[0].clone());
+                match answer(&lines[0]) {
+                    Some(text) => stream.write_all(text.as_bytes()).unwrap(),
+                    None => open.push(stream),
+                }
+            }
+        });
+        (base, rx)
+    }
+
+    #[test]
+    fn a_server_that_fails_at_resume_is_asked_in_another_way() {
+        let (base, asked) = stand_in(|line| {
+            Some(if line.contains("/UserItems/Resume") {
+                "HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            } else {
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"Items\":[{\"Id\":\"a\",\"Name\":\"\"}]}"
+            })
+        });
+        let client = Client::new(&base, "d");
+        assert_eq!(client.resume().unwrap()[0].id, "a");
+        // A clone knows it already.
+        assert_eq!(client.clone().resume().unwrap()[0].id, "a");
+        let asked: Vec<_> = asked.try_iter().map(|line| line.contains("/UserItems/Resume")).collect();
+        assert_eq!(asked, [true, false, false]);
+    }
+
+    #[test]
+    fn a_late_answer_is_not_a_missing_server() {
+        let (base, _asked) = stand_in(|_| None);
+        let late = Client::new(&base, "d").fetch("/", &[], Some(Duration::from_millis(200))).unwrap_err();
+        assert!(is_overwhelmed(&late), "{late:?}");
+        assert!(!is_overwhelmed(&ureq::Error::Timeout(ureq::Timeout::Connect)));
+        assert!(!is_overwhelmed(&ureq::Error::ConnectionFailed));
+        assert!(!is_overwhelmed(&ureq::Error::StatusCode(404)));
     }
 
     #[test]

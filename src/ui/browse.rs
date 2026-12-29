@@ -10,7 +10,7 @@ use super::filters::filters;
 use super::theme::{self, Weight, font};
 use super::widgets::{
     CardShape, PAGE_MARGIN, Place, banner_art, banner_height, banner_shade, card_row, cover_image_from_top,
-    error_notice, fading_image, icon_button, icon_text, notice, placeholder_icon, primary_button, second_button, skeleton_row, text_block,
+    error_notice, fading_image, icon_button, icon_text, notice, placeholder_icon, primary_button, second_button, section_title, skeleton_row, text_block,
 };
 use super::layouts::{self, Entry};
 use super::{Action, Cx, look, requests};
@@ -149,7 +149,8 @@ impl Home {
         for (_, l) in &mut self.latest {
             l.poll();
         }
-        let failed = self.resume.error.clone().filter(|_| self.resume.value.is_none());
+        // One row that fails doesn't take the others with it.
+        let failed = self.resume.error.clone().filter(|_| !self.has_something());
         if let Some(e) = failed {
             if unreachable(&e) && cx.offline.has_ready() {
                 let hint = "You can still watch what is on this PC. This page comes back once your server does.";
@@ -180,6 +181,13 @@ impl Home {
             }
             ui.add_space(32.0);
         });
+    }
+
+    /// Whether there are titles to show, or may be soon.
+    fn has_something(&self) -> bool {
+        let lists = [&self.resume, &self.next_up, &self.suggestions];
+        let mut lists = lists.into_iter().chain(self.latest.iter().map(|l| &l.1));
+        lists.any(|l| l.is_loading() || l.value.as_ref().is_some_and(|items| !items.is_empty()))
     }
 
     /// The id and title of each row that this page can show.
@@ -238,7 +246,13 @@ impl Home {
         match &load.value {
             Some(items) => items_section(ui, cx, &title, items, shape),
             None if load.is_loading() => skeleton_row(ui, &title, shape.unwrap_or(CardShape::Poster), size),
-            None => {}
+            None => {
+                if let Some(e) = &load.error
+                    && failed_row(ui, &title, e)
+                {
+                    cx.actions.push(Action::Reload);
+                }
+            }
         }
     }
 
@@ -292,6 +306,21 @@ impl Home {
             None => false,
         }
     }
+}
+
+/// In place of a row that couldn't be loaded. Returns whether to try again.
+fn failed_row(ui: &mut Ui, title: &str, error: &str) -> bool {
+    ui.add_space(14.0);
+    ui.horizontal(|ui| {
+        ui.add_space(PAGE_MARGIN);
+        section_title(ui, title);
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(PAGE_MARGIN);
+        ui.label(egui::RichText::new(format!("Couldn't load this. {error}.")).color(theme::MUTED));
+        ui.button("Try again").clicked()
+    })
+    .inner
 }
 
 fn items_section(ui: &mut Ui, cx: &mut Cx, title: &str, items: &[Item], shape: Option<CardShape>) {

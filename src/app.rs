@@ -210,6 +210,13 @@ impl SignedIn {
         ctx.request_repaint_after(LOOK_AGAIN);
     }
 
+    /// Reloads everything, the libraries in the sidebar too.
+    fn reload(&mut self, ctx: &egui::Context) {
+        let c = self.client.clone();
+        self.views.reload(ctx, move || c.views());
+        self.refresh(ctx);
+    }
+
     /// Reloads everything that shows watch state.
     fn refresh(&mut self, ctx: &egui::Context) {
         let views = self.views().to_vec();
@@ -436,6 +443,7 @@ impl App {
                 self.discord.configure(s.discord);
                 self.config.save();
             }
+            Action::Reload => main.reload(ctx),
             Action::CheckForUpdate => self.updates.check(ctx, &self.config.settings.update_token),
             Action::Update => match self.updates.go_on(ctx, &self.config.settings.update_token) {
                 Ok(true) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -536,9 +544,7 @@ impl App {
             main.go(Page::Search(Box::default()));
         }
         if reload {
-            let c = main.client.clone();
-            main.views.reload(&ctx, move || c.views());
-            main.refresh(&ctx);
+            main.reload(&ctx);
         }
 
         let (update, restyled, leave) = sidebar(ui, main, &mut self.config.settings, &self.updates, self.couch.on);
