@@ -176,7 +176,11 @@ mpv has a filter for VapourSynth scripts. The app exports the few functions that
 - `STINKERFIN_RIFE=<folder>` loads `rife.dll` and its model from there, and `STINKERFIN_RIFE_CPU=1` lets it run without a graphics card, very slowly.
 - `STINKERFIN_PAD=<file>` reads gamepad buttons from words added to a file, such as `Down A`.
 
-Settings are in `%LOCALAPPDATA%\StinkerFin`. The access token and keys are encrypted for your Windows account.
+Settings are in `%LOCALAPPDATA%\StinkerFin`. Access tokens and the Seerr key are encrypted for your Windows account, the OMDb key isn't.
+
+## Privacy and terms
+
+StinkerFin sends nothing to its makers. The [privacy policy](PRIVACY.md) lists what it stores and which services it contacts, and the [terms of service](TERMS.md) apply when you use it.
 
 ## License
 
