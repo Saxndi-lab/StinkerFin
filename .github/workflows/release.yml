@@ -1,36 +1,59 @@
 # Builds the installer and publishes it as a release, which StinkerFin updates itself from.
-# Start it by hand: Actions > Release > Run workflow.
+# Runs by itself when a new version in Cargo.toml reaches main. Actions > Release > Run workflow does it by hand.
 name: Release
 
-on: workflow_dispatch
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.toml, .github/workflows/release.yml]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+# One after the other, so two pushes never publish the same version.
+concurrency:
+  group: release
+
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - name: Read the version
-        run: echo "TAG=v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_ENV"
-      - name: Stop if this version is out already
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Look whether this version is out already
+        id: version
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "::error::$TAG is released already. Raise the version in Cargo.toml first."
-            exit 1
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          # Asks for the list, so a failed request stops here and doesn't look like a new version.
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -qxF "v$version" <<<"$tags"; then
+            echo "::notice::v$version is released already. Raise the version in Cargo.toml to publish a new one."
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Install tools
+        if: steps.version.outputs.new
         run: |
           sudo apt-get update
-          sudo apt-get install -y mingw-w64 nsis p7zip-full cmake ninja-build
+          sudo apt-get install -y mingw-w64 nsis p7zip-full cmake ninja-build zip pkg-config libudev-dev
           rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu
           rustup default stable
-      - run: cargo test --locked
-      - run: packaging/build.sh
+      - name: Test
+        if: steps.version.outputs.new
+        run: cargo test --locked
+      - name: Build
+        if: steps.version.outputs.new
+        run: packaging/build.sh
       - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$TAG" dist/StinkerFin-Setup-*.exe --target "$GITHUB_SHA" --title "StinkerFin ${TAG#v}" --generate-notes
+        if: steps.version.outputs.new
+        run: |
+          cd dist
+          file="StinkerFin-Setup-$VERSION"
+          # Some browsers and apps refuse to download an .exe, so there is a ZIP as well.
+          zip "$file.zip" "$file.exe"
+          # Only visible once both files are up, because the app looks for the .exe.
+          gh release create "v$VERSION" "$file.exe" "$file.zip" --target "$GITHUB_SHA" --title "StinkerFin $VERSION" --generate-notes
