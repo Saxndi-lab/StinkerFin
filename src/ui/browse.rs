@@ -37,7 +37,6 @@ pub struct Home {
     /// From Seerr, for titles the library doesn't have.
     missing: Load<Vec<Title>>,
     missing_current: bool,
-    unsaved: bool,
 }
 
 /// How long a suggestion stays before the next one comes, and how long they blend.
@@ -168,21 +167,7 @@ impl Home {
             }
             return;
         }
-        let corner = ui.max_rect().right_top();
-        let mut rows = [
-            (RESUME, "Continue watching"),
-            (NEXT_UP, "Next up"),
-            (BECAUSE, "Because you watched…"),
-            (GENRES, "Your favorite genres"),
-            (BEST, "Top rated, not seen yet"),
-        ]
-        .map(|(id, name)| (id.to_owned(), name.to_owned()))
-        .to_vec();
-        if cx.settings.has_seerr() {
-            rows.push((MISSING.to_owned(), "Not in your library yet".to_owned()));
-        }
-        rows.extend(self.latest.iter().map(|(v, _)| (v.id.clone(), format!("New in {}", v.name))));
-
+        let rows = self.rows(cx.settings.has_seerr());
         let page = ScrollArea::vertical().id_salt("home").auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             if !self.banner(ui, cx) {
@@ -195,7 +180,25 @@ impl Home {
             }
             ui.add_space(32.0);
         });
-        self.customize(ui, cx, corner - vec2(0.0, page.state.clamped_offset().y), &rows);
+        cx.scrolled = page.state.clamped_offset().y;
+    }
+
+    /// The id and title of each row that this page can show.
+    pub fn rows(&self, has_seerr: bool) -> Vec<(String, String)> {
+        let mut rows = [
+            (RESUME, "Continue watching"),
+            (NEXT_UP, "Next up"),
+            (BECAUSE, "Because you watched…"),
+            (GENRES, "Your favorite genres"),
+            (BEST, "Top rated, not seen yet"),
+        ]
+        .map(|(id, name)| (id.to_owned(), name.to_owned()))
+        .to_vec();
+        if has_seerr {
+            rows.push((MISSING.to_owned(), "Not in your library yet".to_owned()));
+        }
+        rows.extend(self.latest.iter().map(|(v, _)| (v.id.clone(), format!("New in {}", v.name))));
+        rows
     }
 
     fn row(&self, ui: &mut Ui, cx: &mut Cx, id: &str) {
@@ -288,30 +291,6 @@ impl Home {
                 true
             }
             None => false,
-        }
-    }
-
-    fn customize(&mut self, ui: &mut Ui, cx: &mut Cx, corner: egui::Pos2, rows: &[(String, String)]) {
-        let size = vec2(126.0, 38.0);
-        let at = egui::Rect::from_min_size(corner + vec2(-size.x - 24.0, 18.0), size);
-        let text = icon_text(icon::PALETTE, "Customize", 14.0, Weight::Medium);
-        let button = ui.put(at, egui::Button::new(text).fill(theme::surface()).corner_radius(19));
-        let has_seerr = cx.settings.has_seerr();
-        let look = &mut cx.settings.look;
-        let before = look.clone();
-        egui::Popup::menu(&button)
-            .align(egui::RectAlign::BOTTOM_END)
-            .frame(egui::Frame::popup(ui.style()).inner_margin(16).corner_radius(16))
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
-                couch::stays_open(ui.ctx());
-                look::panel(ui, look, rows, has_seerr);
-            });
-        self.unsaved |= *look != before;
-        // Picking a colour changes it many times a second.
-        if self.unsaved && !ui.input(|i| i.pointer.any_down()) {
-            self.unsaved = false;
-            cx.actions.push(Action::SaveSettings);
         }
     }
 }
@@ -578,7 +557,7 @@ impl Library {
             let right = egui::UiBuilder::new().id_salt("filters");
             let right = right.layout(egui::Layout::right_to_left(egui::Align::Center));
             ui.scope_builder(right, |ui| {
-                ui.add_space(PAGE_MARGIN);
+                ui.add_space(look::CORNER);
                 egui::ComboBox::from_id_salt("sort")
                     .selected_text(self.query.sort.label())
                     .width(150.0)
@@ -680,7 +659,7 @@ impl SearchBox {
                 .hint_text(hint)
                 .font(font(17.0, Weight::Regular))
                 .margin(egui::Margin::symmetric(16, 12))
-                .desired_width((ui.available_width() - PAGE_MARGIN - 32.0).min(620.0));
+                .desired_width((ui.available_width() - look::CORNER - 32.0).min(620.0));
             let response = ui.add(edit);
             if !self.focused {
                 self.focused = true;

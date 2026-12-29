@@ -63,12 +63,13 @@ impl Person {
             }
             return;
         }
-        ScrollArea::vertical().id_salt("person").auto_shrink(false).show(ui, |ui| {
+        let page = ScrollArea::vertical().id_salt("person").auto_shrink(false).show(ui, |ui| {
             ui.add_space(74.0);
             self.header(ui, cx);
             self.library(ui, cx);
             ui.add_space(36.0);
         });
+        cx.scrolled = page.state.clamped_offset().y;
     }
 
     fn server_bio(&self) -> Option<&str> {

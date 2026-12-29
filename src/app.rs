@@ -31,7 +31,7 @@ use crate::ui::requests::{Requests, ShelfPage, TitlePage};
 use crate::ui::syncplay::Groups;
 use crate::ui::theme::{self, Weight, font, icon_font};
 use crate::ui::widgets::{icon_button, icon_text, logo};
-use crate::ui::{Action, Cx, settings};
+use crate::ui::{Action, Cx, look, settings};
 use crate::start;
 use crate::update::{self, Step, Updater};
 
@@ -91,6 +91,8 @@ pub struct App {
     title_bar: Option<u32>,
     toast: Option<(String, f64)>,
     glance: Glance,
+    /// The look was changed, which isn't in the settings file yet.
+    unsaved_look: bool,
     game_hdr: Load<GameHdr>,
     first_frame: bool,
 }
@@ -249,6 +251,7 @@ impl App {
             title_bar: None,
             toast: None,
             glance: Glance::default(),
+            unsaved_look: false,
             game_hdr: Load::default(),
             first_frame: true,
         };
@@ -538,6 +541,7 @@ impl App {
             seerr: &self.seerr,
             updates: &self.updates,
             glance: &mut self.glance,
+            scrolled: 0.0,
             actions: vec![],
         };
         if update {
@@ -566,6 +570,14 @@ impl App {
                 Page::Groups(p) => p.ui(ui, &mut cx, &main.user, self.sync.as_ref()),
                 Page::Settings => settings::ui(ui, &mut cx, &main.user, &main.server, &others),
             });
+            let corner = look::Corner {
+                page: area,
+                // Where there is something next to it.
+                compact: matches!(page, Page::Library(_) | Page::Shelf(_) | Page::OnThisPc(_)) || area.width() < 900.0,
+                is_home: matches!(page, Page::Home),
+            };
+            let rows = main.home.rows(cx.settings.has_seerr());
+            ui.push_id(*id, |ui| look::button(ui, &mut cx, corner, &rows, &mut self.unsaved_look));
             if has_back {
                 let at = Rect::from_min_size(area.min + vec2(24.0, 18.0), vec2(40.0, 40.0));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
@@ -725,9 +737,12 @@ fn sidebar(
     let compact = ui.available_width() < 980.0;
     let width = if compact { 68.0 } else { 212.0 };
     let frame = egui::Frame::new().fill(theme::sidebar()).inner_margin(egui::Margin::symmetric(10, 16));
-    egui::Panel::left("sidebar").exact_size(width).resizable(false).show_separator_line(false).frame(frame).show(
-        ui,
-        |ui| {
+    let panel = egui::Panel::left("sidebar").exact_size(width).resizable(false).show_separator_line(false).frame(frame);
+    panel.show(ui, |ui| {
+        let height = ui.available_height();
+        // Only moves in a window that is too low for all of it.
+        let list = egui::ScrollArea::vertical().id_salt("sidebar").auto_shrink(false);
+        list.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             let mut go = None;
             // The page opened from the sidebar decides what is highlighted.
@@ -770,7 +785,7 @@ fn sidebar(
             ui.add_space(14.0);
             let settings_on = matches!(current, Page::Settings);
             let below = 190.0 + 46.0 * (updates.next().is_some() as u8 + couch as u8) as f32;
-            let room = (ui.available_height() - below).max(60.0);
+            let room = (height - ui.min_rect().height() - below).max(60.0);
             egui::ScrollArea::vertical().max_height(room).auto_shrink([false, false]).show(ui, |ui| {
                 for view in main.views() {
                     let on = library == Some(Some(&view.id));
@@ -808,8 +823,8 @@ fn sidebar(
             if let Some(page) = go {
                 main.go(page);
             }
-        },
-    );
+        });
+    });
     (update, leave)
 }
 

@@ -14,7 +14,7 @@ use super::widgets::{
     section_title, title_banner,
 };
 use super::layouts::{self, Entry};
-use super::{Action, Cx};
+use super::{Action, Cx, look};
 use crate::api::{ImageRef, Item};
 use crate::couch;
 use crate::filter::{Filter, Length};
@@ -240,20 +240,29 @@ impl Requests {
         }
 
         ui.add_space(4.0);
+        let before = self.filter;
+        // In a narrow window the filters get a line of their own.
+        let below = ui.available_width() < 720.0;
         ui.horizontal(|ui| {
             ui.add_space(PAGE_MARGIN);
             segments(ui, &mut self.tab, &[(Tab::Discover, "Discover"), (Tab::Mine, "Your requests")], 34.0);
-            if self.tab == Tab::Discover {
-                let before = self.filter;
+            if self.tab == Tab::Discover && !below {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(PAGE_MARGIN);
                     filters(ui, &mut self.filter, true);
                 });
-                if self.filter != before {
-                    self.shelves = Default::default();
-                }
             }
         });
+        if self.tab == Tab::Discover && below {
+            ui.add_space(4.0);
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 36.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(PAGE_MARGIN);
+                filters(ui, &mut self.filter, true);
+            });
+        }
+        if self.filter != before {
+            self.shelves = Default::default();
+        }
         let main = match self.tab {
             Tab::Mine => {
                 if self.mine.is_idle() {
@@ -377,7 +386,7 @@ impl ShelfPage {
             ui.label(egui::RichText::new(self.shelf.name()).font(font(24.0, Weight::Bold)));
             let mut filter = self.filter;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(PAGE_MARGIN);
+                ui.add_space(look::CORNER);
                 filters(ui, &mut filter, self.shelf.knows_length());
             });
             if filter != self.filter {
@@ -500,7 +509,7 @@ impl TitlePage {
             self.load(ui.ctx(), &seerr);
             cx.actions.push(Action::Requested);
         }
-        ScrollArea::vertical().id_salt("title").auto_shrink(false).show(ui, |ui| {
+        let page = ScrollArea::vertical().id_salt("title").auto_shrink(false).show(ui, |ui| {
             let width = ui.available_width();
             let down = title_banner(ui, cx, self.title.backdrop().as_ref(), 330.0);
             ui.add_space(down);
@@ -518,6 +527,7 @@ impl TitlePage {
             });
             ui.add_space(36.0);
         });
+        cx.scrolled = page.state.clamped_offset().y;
     }
 
     fn facts(&mut self, ui: &mut Ui, cx: &mut Cx, seerr: &Arc<Seerr>) {

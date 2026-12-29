@@ -108,7 +108,7 @@ impl Detail {
             }
             return;
         }
-        ScrollArea::vertical().id_salt("detail").auto_shrink(false).show(ui, |ui| {
+        let page = ScrollArea::vertical().id_salt("detail").auto_shrink(false).show(ui, |ui| {
             self.header(ui, cx);
             match self.item.kind.as_str() {
                 "Series" => self.episode_list(ui, cx),
@@ -126,6 +126,7 @@ impl Detail {
             }
             ui.add_space(36.0);
         });
+        cx.scrolled = page.state.clamped_offset().y;
     }
 
     /// Opens the season the user is watching, once both lists are in.

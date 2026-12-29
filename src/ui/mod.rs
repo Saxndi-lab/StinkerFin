@@ -7,6 +7,7 @@ pub mod glance;
 pub mod layouts;
 pub mod login;
 pub mod look;
+pub mod news;
 pub mod offline;
 pub mod person;
 pub mod requests;
@@ -81,5 +82,7 @@ pub struct Cx<'a> {
     pub seerr: &'a Load<Arc<Seerr>>,
     pub updates: &'a Updater,
     pub glance: &'a mut glance::Glance,
+    /// How far the page is scrolled, for what is above it in a corner.
+    pub scrolled: f32,
     pub actions: Vec<Action>,
 }

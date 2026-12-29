@@ -52,7 +52,7 @@ impl Downloads {
             notice(ui, icon::DOWNLOAD_SIMPLE, "Nothing requested yet", "Movies and shows you request appear here.");
             return;
         }
-        ScrollArea::vertical().id_salt("downloads").auto_shrink(false).show(ui, |ui| {
+        let page = ScrollArea::vertical().id_salt("downloads").auto_shrink(false).show(ui, |ui| {
             ui.add_space(18.0);
             for (heading, stages) in [
                 ("Downloading", &[Stage::Downloading][..]),
@@ -80,6 +80,7 @@ impl Downloads {
             }
             ui.add_space(24.0);
         });
+        cx.scrolled = page.state.clamped_offset().y;
     }
 }
 

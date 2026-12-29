@@ -1,21 +1,37 @@
 use egui::{ScrollArea, Ui};
 
 use super::theme::{self, Weight, font};
-use super::widgets::{PAGE_MARGIN, section_title, switch};
-use super::{Action, Cx};
+use super::widgets::{PAGE_MARGIN, section_title, segments, switch};
+use super::{Action, Cx, news};
 use crate::couch;
 use crate::discord::Status;
 use crate::rtx::{self, GameHdr};
 use crate::update::Step;
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Tab {
+    #[default]
+    Settings,
+    PatchNotes,
+}
+
 /// `others` has the user and the server of each account that isn't in use.
 pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str, others: &[(String, String)]) {
     let before = cx.settings.clone();
-    ScrollArea::vertical().id_salt("settings").auto_shrink(false).show(ui, |ui| {
+    let tab_id = ui.scope_id().with("settings tab");
+    let mut tab: Tab = ui.data(|d| d.get_temp(tab_id)).unwrap_or_default();
+    let notes = tab == Tab::PatchNotes;
+    let page = ScrollArea::vertical().id_salt(("settings", notes)).auto_shrink(false).show(ui, |ui| {
         egui::Frame::new().inner_margin(egui::Margin::symmetric(PAGE_MARGIN as i8, 24)).show(ui, |ui| {
-            ui.set_max_width(720.0);
+            ui.set_max_width(ui.available_width().min(720.0));
             ui.heading("Settings");
-            ui.add_space(12.0);
+            ui.add_space(8.0);
+            segments(ui, &mut tab, &[(Tab::Settings, "Settings"), (Tab::PatchNotes, "Patch notes")], 34.0);
+            ui.add_space(14.0);
+            if notes {
+                news::ui(ui);
+                return;
+            }
 
             section(ui, "Browsing", |ui| {
                 let detail = "How far the mouse wheel and touchpad move a page. Higher helps in a large library.";
@@ -143,6 +159,8 @@ pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str, others: &[(String,
             ui.label(egui::RichText::new(about).small().color(theme::MUTED));
         });
     });
+    ui.data_mut(|d| d.insert_temp(tab_id, tab));
+    cx.scrolled = page.state.clamped_offset().y;
     if *cx.settings != before {
         cx.actions.push(Action::SaveSettings);
     }
@@ -270,6 +288,11 @@ fn discord(ui: &mut Ui, cx: &mut Cx) {
 
 fn section(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
     section_title(ui, title);
+    panel(ui, content);
+    ui.add_space(14.0);
+}
+
+pub fn panel(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
     egui::Frame::new().fill(theme::surface()).stroke(theme::outline()).corner_radius(12).inner_margin(egui::Margin::symmetric(20, 12)).show(
         ui,
         |ui| {
@@ -280,7 +303,6 @@ fn section(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
             content(ui);
         },
     );
-    ui.add_space(14.0);
 }
 
 fn setting(ui: &mut Ui, title: &str, detail: &str, control: impl FnOnce(&mut Ui)) {

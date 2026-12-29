@@ -4,6 +4,16 @@ What changed for people who use the app, newest version first. The section of a 
 the text of its release page. Headings, where there is something to say: Added, Changed, Fixed,
 Removed, and Known limits. The release pages of versions before 0.5.0 were added afterwards.
 
+## 0.5.6 (2026-12-29)
+
+### Added
+- The "Customize" button is on every page now, at the top right, so you can change layouts and colors where you see them.
+- "Patch notes" in Settings shows what is new in this version, and in all versions before it.
+
+### Fixed
+- In a narrow window, the filters under "Discover" covered "Your requests", and the switches in Settings were outside the window.
+- In a low window, "Couch mode" and "Settings" were missing at the bottom of the sidebar. It scrolls now.
+
 ## 0.5.5 (2026-12-29)
 
 ### Added

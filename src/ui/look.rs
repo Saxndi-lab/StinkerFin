@@ -5,7 +5,8 @@ use egui::{Align2, Color32, CursorIcon, Id, Rect, Sense, Stroke, StrokeKind, Ui,
 use egui_phosphor::regular as icon;
 
 use super::theme::{self, Weight, font, icon_font};
-use super::widgets::{icon_button, segments, switch, text_block};
+use super::widgets::{icon_button, icon_text, segments, switch, text_block};
+use super::{Action, Cx};
 use crate::couch;
 use crate::config::{Background, Banner, CardSize, HomeRow, ListStyle, Look, RowStyle};
 
@@ -26,9 +27,8 @@ pub fn arrange(saved: &[HomeRow], available: &[String]) -> Vec<HomeRow> {
     known.chain(new.map(|id| HomeRow { id: id.clone(), shown: true })).collect()
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Tab {
-    #[default]
     Home,
     Titles,
     Colors,
@@ -37,13 +37,59 @@ enum Tab {
 const WIDTH: f32 = 420.0;
 const GAP: f32 = 10.0;
 
+/// What pages leave free at the right of their first line, where they have something there.
+pub const CORNER: f32 = 78.0;
+
+/// Where the button is, and whether it is only an icon.
+pub struct Corner {
+    pub page: Rect,
+    pub compact: bool,
+    pub is_home: bool,
+}
+
+/// The button for the panel, at the top right of every page. It scrolls away with the page.
+/// `unsaved` stays set for as long as something changes.
+pub fn button(ui: &mut Ui, cx: &mut Cx, corner: Corner, rows: &[(String, String)], unsaved: &mut bool) {
+    let size = if corner.compact { vec2(40.0, 40.0) } else { vec2(126.0, 38.0) };
+    let at = corner.page.right_top() + vec2(-size.x - 24.0, 18.0 - cx.scrolled);
+    let at = Rect::from_min_size(at, size);
+    if !corner.page.intersects(at) {
+        return;
+    }
+    let button = if corner.compact {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| icon_button(ui, icon::PALETTE, "Customize", 40.0)).inner
+    } else {
+        let text = icon_text(icon::PALETTE, "Customize", 14.0, Weight::Medium);
+        ui.put(at, egui::Button::new(text).fill(theme::surface()).corner_radius(19))
+    };
+    couch::is_everywhere(&button);
+    let has_seerr = cx.settings.has_seerr();
+    let look = &mut cx.settings.look;
+    let before = look.clone();
+    egui::Popup::menu(&button)
+        .align(egui::RectAlign::BOTTOM_END)
+        .frame(egui::Frame::popup(ui.style()).inner_margin(16).corner_radius(16))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            couch::stays_open(ui.ctx());
+            panel(ui, look, rows, has_seerr, corner.is_home);
+        });
+    *unsaved |= *look != before;
+    // Picking a colour changes it many times a second.
+    if *unsaved && !ui.input(|i| i.pointer.any_down()) {
+        *unsaved = false;
+        cx.actions.push(Action::SaveSettings);
+    }
+}
+
 /// `rows` holds the id and title of each row that the home page can show.
-pub fn panel(ui: &mut Ui, look: &mut Look, rows: &[(String, String)], has_seerr: bool) {
+fn panel(ui: &mut Ui, look: &mut Look, rows: &[(String, String)], has_seerr: bool, is_home: bool) {
     let before = look.clone();
     ui.set_width(WIDTH);
     ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-    let tab_id = Id::unique("customize tab");
-    let mut tab: Tab = ui.data(|d| d.get_temp(tab_id)).unwrap_or_default();
+    // Elsewhere, how the titles look is what one sees change.
+    let tab_id = Id::unique(("customize tab", is_home));
+    let mut tab: Tab = ui.data(|d| d.get_temp(tab_id)).unwrap_or(if is_home { Tab::Home } else { Tab::Titles });
 
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("Customize").font(font(20.0, Weight::Bold)));

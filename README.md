@@ -73,7 +73,7 @@ The download button on a page, or in the menu of a title, keeps the original fil
 
 ## Home page
 
-"Customize" at the top right of the home page changes what is at the top (a suggestion, what you were watching, or nothing), which rows are shown and in what order (drag them, or use the arrows), the poster size, and the app's colors. Suggestions are titles you haven't watched, from your own library except for the last row:
+"Customize" at the top right of every page changes what is at the top (a suggestion, what you were watching, or nothing), which rows are shown and in what order (drag them, or use the arrows), the poster size, and the app's colors. Suggestions are titles you haven't watched, from your own library except for the last row:
 
 - At the top, 16 of them to click through with the arrows, the dots, or the left and right arrow keys, starting with the genres you watch most. The next one comes by itself every 10 seconds, unless you switch that off in "Customize".
 - "Because you watched ...": titles similar to the last ones you watched.
@@ -131,7 +131,7 @@ On the pages of titles to request, Seerr looks up the scores: IMDb and Rotten To
 
 ## Updates
 
-StinkerFin looks for a newer release of this repository when it starts and twice a day, and only says so in the sidebar and in Settings > Updates. "Download" there fetches the installer and compares its checksum with the one GitHub lists. "Install" then closes the app, installs the new version and opens it again. Neither happens by itself. "Tell me about updates" in the settings stops the app from looking.
+StinkerFin looks for a newer release of this repository when it starts and twice a day, and only says so in the sidebar and in Settings > Updates. "Download" there fetches the installer and compares its checksum with the one GitHub lists. "Install" then closes the app, installs the new version and opens it again. Neither happens by itself. "Patch notes" at the top of the settings lists what each version changed. "Tell me about updates" in the settings stops the app from looking.
 
 To publish a version, raise it in `Cargo.toml`, describe it in `CHANGELOG.md`, and push to `main`, in a commit that doesn't change `.github/workflows`, because GitHub refuses to publish such a commit. GitHub then tests and builds it, starts it on a Windows machine, and publishes a release with that text and the installer as an `.exe` and a `.zip`. Actions > Release > Run workflow does the same by hand. While the repository is private, the app needs a token to see the releases: create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) that has only this repository and only "Contents: Read-only", and paste it in Settings > Updates.
 
