@@ -10,7 +10,7 @@ use super::filters::filters;
 use super::theme::{self, Weight, font};
 use super::widgets::{
     CardShape, PAGE_MARGIN, Place, banner_art, banner_height, banner_shade, card_row, cover_image_from_top,
-    error_notice, fading_image, icon_button, icon_text, notice, placeholder_icon, primary_button, skeleton_row, text_block,
+    error_notice, fading_image, icon_button, icon_text, notice, placeholder_icon, primary_button, second_button, skeleton_row, text_block,
 };
 use super::layouts::{self, Entry};
 use super::{Action, Cx, look, requests};
@@ -168,7 +168,7 @@ impl Home {
             return;
         }
         let rows = self.rows(cx.settings.has_seerr());
-        let page = ScrollArea::vertical().id_salt("home").auto_shrink(false).show(ui, |ui| {
+        ScrollArea::vertical().id_salt("home").auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             if !self.banner(ui, cx) {
                 // Room for the button in the corner.
@@ -180,7 +180,6 @@ impl Home {
             }
             ui.add_space(32.0);
         });
-        cx.scrolled = page.state.clamped_offset().y;
     }
 
     /// The id and title of each row that this page can show.
@@ -364,10 +363,13 @@ fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, place: Option<(usize, usize)>, fr
             if ui.add(more).clicked() {
                 cx.actions.push(Action::Open(item.clone()));
             }
+            if second_button(ui, icon::FILM_STRIP, "Trailer").clicked() {
+                cx.actions.push(Action::Trailer(Box::new(item.clone())));
+            }
         });
     });
     let go_to = place.filter(|p| p.1 > 1).and_then(|(shown, count)| {
-        let room = rect.width() - 2.0 * PAGE_MARGIN - 230.0;
+        let room = rect.width() - 2.0 * PAGE_MARGIN - 345.0;
         pager(ui, rect.right_bottom() - vec2(PAGE_MARGIN, 34.0), room, shown, count)
     });
     // All of the picture, not only the button.
@@ -557,7 +559,7 @@ impl Library {
             let right = egui::UiBuilder::new().id_salt("filters");
             let right = right.layout(egui::Layout::right_to_left(egui::Align::Center));
             ui.scope_builder(right, |ui| {
-                ui.add_space(look::CORNER);
+                ui.add_space(PAGE_MARGIN);
                 egui::ComboBox::from_id_salt("sort")
                     .selected_text(self.query.sort.label())
                     .width(150.0)
@@ -659,7 +661,7 @@ impl SearchBox {
                 .hint_text(hint)
                 .font(font(17.0, Weight::Regular))
                 .margin(egui::Margin::symmetric(16, 12))
-                .desired_width((ui.available_width() - look::CORNER - 32.0).min(620.0));
+                .desired_width((ui.available_width() - PAGE_MARGIN - 32.0).min(620.0));
             let response = ui.add(edit);
             if !self.focused {
                 self.focused = true;

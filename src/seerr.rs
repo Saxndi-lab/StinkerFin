@@ -14,6 +14,7 @@ use ureq::ResponseExt;
 
 use crate::api::{ImageRef, POSTER, WIDE, make_agent, percent_encode};
 use crate::filter::{Filter, Length};
+use crate::release::More;
 use crate::web::Scores;
 
 type Result<T> = std::result::Result<T, String>;
@@ -89,6 +90,9 @@ pub struct Title {
     pub seasons: Vec<Season>,
     media_info: Option<MediaInfo>,
     external_ids: ExternalIds,
+    /// Only known once the details are loaded, like the numbers above.
+    #[serde(flatten)]
+    pub more: More,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -140,6 +144,7 @@ impl MediaInfo {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Request {
+    id: i64,
     status: i64,
     is4k: bool,
     seasons: Vec<Season>,
@@ -250,6 +255,18 @@ pub enum Stage {
     /// Seerr couldn't hand it on.
     Failed,
     Ready,
+}
+
+/// A request of this user, without what there is to say about the title.
+#[derive(Clone, Debug)]
+pub struct Asked {
+    pub id: i64,
+    pub kind: Kind,
+    pub tmdb_id: i64,
+    pub is4k: bool,
+    pub stage: Stage,
+    pub seasons: Vec<i64>,
+    pub library_id: Option<String>,
 }
 
 /// A requested title and how far it is.
@@ -687,6 +704,25 @@ impl Seerr {
         }
         // The list has only numbers. Seerr keeps the names it looked up before.
         Ok(seen.into_iter().take(30).filter_map(|(kind, id)| self.details(kind, id).ok()).collect())
+    }
+
+    /// The latest requests of this user, except for declined ones.
+    pub fn asked(&self) -> Result<Vec<Asked>> {
+        let by = self.user.map(|u| format!("&requestedBy={u}")).unwrap_or_default();
+        let page: Page<Request> = self.get(&format!("/request?take=100&sort=added{by}"))?;
+        let asked = page.results.into_iter().filter_map(|r| {
+            let media = r.media?;
+            Some(Asked {
+                id: r.id,
+                kind: media.media_type,
+                tmdb_id: media.tmdb_id,
+                is4k: r.is4k,
+                stage: stage(r.status, media.status_in(r.is4k), !media.downloads(r.is4k).is_empty())?,
+                seasons: r.seasons.iter().map(|s| s.season_number).collect(),
+                library_id: media.jellyfin_media_id.filter(|id| !id.is_empty()),
+            })
+        });
+        Ok(asked.collect())
     }
 
     fn named(&self, kind: Kind, id: i64) -> Option<Title> {

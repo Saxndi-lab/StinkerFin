@@ -3,13 +3,13 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{Align2, Color32, CursorIcon, Key, PointerButton, Rect, Sense, Ui, vec2};
+use egui::{Align2, Color32, CursorIcon, Key, PointerButton, Rect, Response, Sense, Ui, vec2};
 use egui_phosphor::regular as icon;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::api::{Client, unreachable, Item, TrackChoice};
 use crate::cast::{self, Cast};
-use crate::config::{Config, Session};
+use crate::config::{Config, Session, Settings};
 use crate::couch::{self, Couch};
 use crate::discord::Discord;
 use crate::images::Images;
@@ -33,6 +33,8 @@ use crate::ui::theme::{self, Weight, font, icon_font};
 use crate::ui::widgets::{icon_button, icon_text, logo};
 use crate::ui::{Action, Cx, look, settings};
 use crate::start;
+use crate::notify::{Notice, Watcher};
+use crate::trailer::{self, Trailer};
 use crate::update::{self, Step, Updater};
 
 const LOOK_AGAIN: Duration = Duration::from_secs(20);
@@ -67,6 +69,8 @@ struct SignedIn {
     next_page: u64,
     /// Results of changes made on the server, such as "watched".
     changes: Vec<Load<()>>,
+    /// A trailer the user wants to see, while it is looked for.
+    trailer: Load<Trailer>,
 }
 
 enum Screen {
@@ -85,6 +89,7 @@ pub struct App {
     discord: Discord,
     seerr: Load<Arc<Seerr>>,
     updates: Updater,
+    watcher: Watcher,
     couch: Couch,
     window: i64,
     /// The colour that the title bar has now, if not the usual one.
@@ -92,7 +97,6 @@ pub struct App {
     toast: Option<(String, f64)>,
     glance: Glance,
     /// The look was changed, which isn't in the settings file yet.
-    unsaved_look: bool,
     game_hdr: Load<GameHdr>,
     first_frame: bool,
 }
@@ -147,6 +151,7 @@ impl SignedIn {
             stack: vec![(0, Page::Home)],
             next_page: 1,
             changes: vec![],
+            trailer: Load::default(),
         }
     }
 
@@ -246,12 +251,12 @@ impl App {
             discord,
             seerr: Load::default(),
             updates: Updater::default(),
+            watcher: Watcher::default(),
             couch: Couch::new(ctx),
             window: native_window(cc),
             title_bar: None,
             toast: None,
             glance: Glance::default(),
-            unsaved_look: false,
             game_hdr: Load::default(),
             first_frame: true,
         };
@@ -385,6 +390,10 @@ impl App {
                 main.push(page);
             }
             Action::Play(item, start, choice) => self.play(ctx, item, start, choice),
+            Action::Trailer(item) => {
+                let (client, seerr) = (main.client.clone(), self.seerr.value.clone());
+                main.trailer = Load::start(ctx, move || trailer::find(&client, seerr.as_ref(), &item));
+            }
             Action::Favorite(id, on) => {
                 let c = main.client.clone();
                 main.changes.push(Load::start(ctx, move || c.set_favorite(&id, on)));
@@ -436,6 +445,7 @@ impl App {
             Action::OpenTitle(title) => main.push(Page::Title(Box::new(TitlePage::new(*title)))),
             Action::OpenShelf(shelf, filter) => main.push(Page::Shelf(Box::new(ShelfPage::new(shelf, filter)))),
             Action::Requested => {
+                self.watcher.look_soon();
                 main.home.reload_missing();
                 for (_, page) in &mut main.stack {
                     match page {
@@ -448,6 +458,7 @@ impl App {
             }
             Action::ConnectSeerr => self.connect_seerr(ctx),
             Action::ForgetSeerr => self.seerr = Load::default(),
+            Action::TryNotice => self.watcher.show(ctx, Notice::example(), None),
             Action::SignOut => self.sign_out(true),
             Action::AddAccount => {
                 let user = main.user.clone();
@@ -492,6 +503,7 @@ impl App {
         }
         main.look_for_server(&ctx);
         self.seerr.poll();
+        let trailer = if main.trailer.poll() { std::mem::take(&mut main.trailer) } else { Load::default() };
         let mut finished = false;
         let mut failed = None;
         main.changes.retain_mut(|c| {
@@ -529,7 +541,7 @@ impl App {
             main.refresh(&ctx);
         }
 
-        let (update, leave) = sidebar(ui, main, self.config.settings.has_seerr(), &self.updates, self.couch.on);
+        let (update, restyled, leave) = sidebar(ui, main, &mut self.config.settings, &self.updates, self.couch.on);
 
         let others = accounts(&self.config);
         let mut cx = Cx {
@@ -541,12 +553,15 @@ impl App {
             seerr: &self.seerr,
             updates: &self.updates,
             glance: &mut self.glance,
-            scrolled: 0.0,
             actions: vec![],
         };
         if update {
             cx.actions.push(Action::Update);
         }
+        if restyled {
+            cx.actions.push(Action::SaveSettings);
+        }
+        look::make_room(ui);
         let ask = self.cast.as_ref().and_then(|cast| self.cast_bar.ui(ui, &mut cx, cast));
         let deep = main.stack.len() > 2;
         let mut go_back = false;
@@ -570,14 +585,6 @@ impl App {
                 Page::Groups(p) => p.ui(ui, &mut cx, &main.user, self.sync.as_ref()),
                 Page::Settings => settings::ui(ui, &mut cx, &main.user, &main.server, &others),
             });
-            let corner = look::Corner {
-                page: area,
-                // Where there is something next to it.
-                compact: matches!(page, Page::Library(_) | Page::Shelf(_) | Page::OnThisPc(_)) || area.width() < 900.0,
-                is_home: matches!(page, Page::Home),
-            };
-            let rows = main.home.rows(cx.settings.has_seerr());
-            ui.push_id(*id, |ui| look::button(ui, &mut cx, corner, &rows, &mut self.unsaved_look));
             if has_back {
                 let at = Rect::from_min_size(area.min + vec2(24.0, 18.0), vec2(40.0, 40.0));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
@@ -600,6 +607,14 @@ impl App {
             Some(Ask::PlayHere) => self.take_back(&ctx),
             None => {}
         }
+        match trailer.value {
+            Some(Trailer::File(file)) => self.play(&ctx, *file, Some(0.0), TrackChoice::default()),
+            Some(Trailer::Page(page)) => ctx.open_url(egui::OpenUrl::new_tab(page)),
+            None => {}
+        }
+        if let Some(e) = trailer.error {
+            self.show_toast(&ctx, e);
+        }
         if let Some(e) = failed {
             self.show_toast(&ctx, e);
         }
@@ -607,6 +622,29 @@ impl App {
             Some(Leave::Couch) => self.switch_couch(&ctx),
             Some(Leave::App) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             None => {}
+        }
+    }
+
+    /// Says when something that was requested can be watched.
+    fn watch_requests(&mut self, ctx: &egui::Context) {
+        if let Some(item) = self.watcher.clicked() {
+            self.apply(ctx, Action::Open(item));
+        }
+        let Screen::Main(main) = &self.screen else { return };
+        let settings = &mut self.config.settings;
+        if !settings.tell_ready {
+            // Otherwise all that came in the meantime would be told once it is on again.
+            settings.awaited = Default::default();
+            return;
+        }
+        let Some(seerr) = &self.seerr.value else { return };
+        let of = format!("{} {}", settings.seerr_address, main.client.user_id);
+        let (changed, unseen) = self.watcher.tick(ctx, seerr, &of, &mut settings.awaited);
+        if changed {
+            self.config.save();
+        }
+        if let Some(text) = unseen {
+            self.show_toast(ctx, format!("{text}."));
         }
     }
 
@@ -724,15 +762,17 @@ enum Leave {
     App,
 }
 
-/// Returns whether the update was chosen, and whether to leave.
+/// Returns whether the update was chosen, whether the look has changed, and whether to leave.
 fn sidebar(
     ui: &mut Ui,
     main: &mut SignedIn,
-    has_seerr: bool,
+    settings: &mut Settings,
     updates: &Updater,
     couch: bool,
-) -> (bool, Option<Leave>) {
+) -> (bool, bool, Option<Leave>) {
+    let has_seerr = settings.has_seerr();
     let mut update = false;
+    let mut restyled = false;
     let mut leave = None;
     let compact = ui.available_width() < 980.0;
     let width = if compact { 68.0 } else { 212.0 };
@@ -784,7 +824,7 @@ fn sidebar(
             }
             ui.add_space(14.0);
             let settings_on = matches!(current, Page::Settings);
-            let below = 190.0 + 46.0 * (updates.next().is_some() as u8 + couch as u8) as f32;
+            let below = 236.0 + 46.0 * (updates.next().is_some() as u8 + couch as u8) as f32;
             let room = (height - ui.min_rect().height() - below).max(60.0);
             egui::ScrollArea::vertical().max_height(room).auto_shrink([false, false]).show(ui, |ui| {
                 for view in main.views() {
@@ -813,6 +853,9 @@ fn sidebar(
             if nav(ui, icon::GAME_CONTROLLER, if couch { "Leave couch mode" } else { "Couch mode" }, false, compact) {
                 leave = Some(Leave::Couch);
             }
+            let button = nav_button(ui, icon::PALETTE, "Customize", false, compact);
+            let rows = main.home.rows(has_seerr);
+            restyled = look::menu(&button, settings, &rows, matches!(main.stack.last(), Some((_, Page::Home))));
             if nav(ui, icon::GEAR, "Settings", settings_on, compact) {
                 go = Some(Page::Settings);
             }
@@ -825,10 +868,14 @@ fn sidebar(
             }
         });
     });
-    (update, leave)
+    (update, restyled, leave)
 }
 
 fn nav(ui: &mut Ui, glyph: &str, label: &str, on: bool, compact: bool) -> bool {
+    nav_button(ui, glyph, label, on, compact).clicked()
+}
+
+fn nav_button(ui: &mut Ui, glyph: &str, label: &str, on: bool, compact: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
     if on {
@@ -848,7 +895,7 @@ fn nav(ui: &mut Ui, glyph: &str, label: &str, on: bool, compact: bool) -> bool {
         crate::ui::widgets::text_block(ui, at, rect.width() - 52.0, 1, font(14.0, Weight::Medium), color, label);
         response
     };
-    response.on_hover_cursor(CursorIcon::PointingHand).clicked()
+    response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 impl eframe::App for App {
@@ -891,6 +938,7 @@ impl eframe::App for App {
         if let Some(news) = self.updates.tick(ctx, s.check_updates, &s.update_token) {
             self.show_toast(ctx, news);
         }
+        self.watch_requests(ctx);
         if matches!(self.updates.next(), Some((_, Step::Downloading(_)))) {
             ctx.request_repaint_after(Duration::from_millis(200));
         }

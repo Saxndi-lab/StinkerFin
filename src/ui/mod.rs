@@ -36,6 +36,8 @@ pub enum Action {
     Open(Item),
     /// `None` resumes where the user stopped.
     Play(Item, Option<f64>, TrackChoice),
+    /// Finds the trailer of something in the library, and shows it.
+    Trailer(Box<Item>),
     Favorite(String, bool),
     Played(String, bool),
     /// Take this episode out of "Next up".
@@ -60,6 +62,8 @@ pub enum Action {
     Requested,
     ConnectSeerr,
     ForgetSeerr,
+    /// Shows what a notification looks like.
+    TryNotice,
     SaveSettings,
     CheckForUpdate,
     /// Download the new version, or install it once it is here.
@@ -82,7 +86,5 @@ pub struct Cx<'a> {
     pub seerr: &'a Load<Arc<Seerr>>,
     pub updates: &'a Updater,
     pub glance: &'a mut glance::Glance,
-    /// How far the page is scrolled, for what is above it in a corner.
-    pub scrolled: f32,
     pub actions: Vec<Action>,
 }

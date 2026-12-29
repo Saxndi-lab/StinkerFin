@@ -1,14 +1,13 @@
 //! The panel that customizes the home page and the app's colours.
 
 use egui::ecolor::Hsva;
-use egui::{Align2, Color32, CursorIcon, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, CursorIcon, Id, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
 
 use super::theme::{self, Weight, font, icon_font};
-use super::widgets::{icon_button, icon_text, segments, switch, text_block};
-use super::{Action, Cx};
+use super::widgets::{icon_button, segments, switch, text_block};
 use crate::couch;
-use crate::config::{Background, Banner, CardSize, HomeRow, ListStyle, Look, RowStyle};
+use crate::config::{Background, Banner, CardSize, HomeRow, ListStyle, Look, RowStyle, Settings};
 
 const ACCENTS: [([u8; 3], &str); 7] = [
     ([157, 123, 255], "Violet"),
@@ -35,51 +34,45 @@ enum Tab {
 }
 
 const WIDTH: f32 = 420.0;
+/// Between the panel and what is on both sides of it.
+const BESIDE: f32 = 18.0;
+/// The panel with its margins, and the space around it.
+const ROOM: f32 = WIDTH + 34.0 + 2.0 * BESIDE;
 const GAP: f32 = 10.0;
 
-/// What pages leave free at the right of their first line, where they have something there.
-pub const CORNER: f32 = 78.0;
-
-/// Where the button is, and whether it is only an icon.
-pub struct Corner {
-    pub page: Rect,
-    pub compact: bool,
-    pub is_home: bool,
+/// Moves the page aside while the panel is open, if the window is wide enough for both, so that
+/// one sees all of what changes.
+pub fn make_room(ui: &mut Ui) {
+    let open = ui.data(|d| d.get_temp::<Id>(Id::unique("customize panel"))).is_some_and(|id| egui::Popup::is_id_open(ui.ctx(), id));
+    if open && ui.available_width() > ROOM + 640.0 {
+        let space = egui::Panel::left("customize space").exact_size(ROOM).resizable(false).show_separator_line(false);
+        space.frame(egui::Frame::new().fill(theme::bg())).show(ui, |_| {});
+    }
 }
 
-/// The button for the panel, at the top right of every page. It scrolls away with the page.
-/// `unsaved` stays set for as long as something changes.
-pub fn button(ui: &mut Ui, cx: &mut Cx, corner: Corner, rows: &[(String, String)], unsaved: &mut bool) {
-    let size = if corner.compact { vec2(40.0, 40.0) } else { vec2(126.0, 38.0) };
-    let at = corner.page.right_top() + vec2(-size.x - 24.0, 18.0 - cx.scrolled);
-    let at = Rect::from_min_size(at, size);
-    if !corner.page.intersects(at) {
-        return;
-    }
-    let button = if corner.compact {
-        ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| icon_button(ui, icon::PALETTE, "Customize", 40.0)).inner
-    } else {
-        let text = icon_text(icon::PALETTE, "Customize", 14.0, Weight::Medium);
-        ui.put(at, egui::Button::new(text).fill(theme::surface()).corner_radius(19))
-    };
-    couch::is_everywhere(&button);
-    let has_seerr = cx.settings.has_seerr();
-    let look = &mut cx.settings.look;
+/// Opens the panel beside `button`, which is in the sidebar, over whichever page is open.
+/// Returns whether to save the settings.
+pub fn menu(button: &Response, settings: &mut Settings, rows: &[(String, String)], is_home: bool) -> bool {
+    button.ctx.data_mut(|d| d.insert_temp(Id::unique("customize panel"), egui::Popup::default_response_id(button)));
+    let has_seerr = settings.has_seerr();
+    let look = &mut settings.look;
     let before = look.clone();
-    egui::Popup::menu(&button)
-        .align(egui::RectAlign::BOTTOM_END)
-        .frame(egui::Frame::popup(ui.style()).inner_margin(16).corner_radius(16))
+    egui::Popup::menu(button)
+        .align(egui::RectAlign::RIGHT_END)
+        .gap(BESIDE)
+        .frame(egui::Frame::popup(&button.ctx.global_style()).inner_margin(16).corner_radius(16))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             couch::stays_open(ui.ctx());
-            panel(ui, look, rows, has_seerr, corner.is_home);
+            panel(ui, look, rows, has_seerr, is_home);
         });
-    *unsaved |= *look != before;
-    // Picking a colour changes it many times a second.
-    if *unsaved && !ui.input(|i| i.pointer.any_down()) {
-        *unsaved = false;
-        cx.actions.push(Action::SaveSettings);
+    let unsaved = Id::unique("customize unsaved");
+    let ctx = &button.ctx;
+    if *look != before {
+        ctx.data_mut(|d| d.insert_temp(unsaved, true));
     }
+    // Picking a colour changes it many times a second.
+    !ctx.input(|i| i.pointer.any_down()) && ctx.data_mut(|d| d.remove_temp::<bool>(unsaved)).is_some()
 }
 
 /// `rows` holds the id and title of each row that the home page can show.

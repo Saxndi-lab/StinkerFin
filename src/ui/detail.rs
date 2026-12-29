@@ -8,7 +8,7 @@ use egui_phosphor::regular as icon;
 use super::theme::{self, Weight, font, icon_font};
 use super::widgets::{
     CardShape, PAGE_MARGIN, card_row, cover_image, error_notice, icon_toggle, item_facts, pill, placeholder_icon,
-    primary_button, progress_bar, row, score_pills, text_block, title_banner,
+    person_card, primary_button, progress_bar, row, score_pills, second_button, text_block, title_banner,
 };
 use super::{Action, Cx};
 use crate::api::{
@@ -108,7 +108,7 @@ impl Detail {
             }
             return;
         }
-        let page = ScrollArea::vertical().id_salt("detail").auto_shrink(false).show(ui, |ui| {
+        ScrollArea::vertical().id_salt("detail").auto_shrink(false).show(ui, |ui| {
             self.header(ui, cx);
             match self.item.kind.as_str() {
                 "Series" => self.episode_list(ui, cx),
@@ -126,7 +126,6 @@ impl Detail {
             }
             ui.add_space(36.0);
         });
-        cx.scrolled = page.state.clamped_offset().y;
     }
 
     /// Opens the season the user is watching, once both lists are in.
@@ -313,6 +312,11 @@ impl Detail {
                     cx.actions.push(Action::Play(target.clone(), Some(0.0), self.choice.clone()));
                 }
             }
+            if matches!(item.kind.as_str(), "Movie" | "Series" | "Season" | "Episode")
+                && second_button(ui, icon::FILM_STRIP, "Trailer").clicked()
+            {
+                cx.actions.push(Action::Trailer(Box::new(item.clone())));
+            }
             let data = &item.user_data;
             let label = if data.played { "Mark as unwatched" } else { "Mark as watched" };
             if icon_toggle(ui, icon::CHECK_CIRCLE, label, 44.0, data.played).clicked() {
@@ -426,24 +430,13 @@ impl Detail {
         row(ui, "Cast and crew", |ui| {
             for (n, p) in cast.into_iter().enumerate() {
                 ui.push_id(n, |ui| {
-                    let (rect, response) = ui.allocate_exact_size(vec2(112.0, 160.0), Sense::click());
-                    if !ui.is_rect_visible(rect) {
-                        return;
-                    }
-                    let face = Rect::from_min_size(rect.min + vec2(6.0, 0.0), vec2(100.0, 100.0));
                     let image = p.primary_image_tag.as_ref().map(|tag| ImageRef {
                         item: p.id.clone(),
                         kind: "Primary",
                         tag: tag.clone(),
                     });
-                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &p.name));
-                    cover_image(ui, cx, face, image.as_ref(), 50, icon::USER);
-                    crate::couch::has_outline(&response);
-                    let active = response.hovered() || response.has_focus();
-                    if active {
-                        ui.painter().circle_stroke(face.center(), 50.0, egui::Stroke::new(2.0, theme::accent()));
-                    }
-                    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    let role = p.role.as_deref().filter(|r| !r.is_empty()).unwrap_or(&p.kind);
+                    if person_card(ui, cx, image.as_ref(), &p.name, role, Sense::click()).clicked() {
                         cx.actions.push(Action::Open(Item {
                             id: p.id.clone(),
                             name: p.name.clone(),
@@ -452,16 +445,6 @@ impl Detail {
                             ..Default::default()
                         }));
                     }
-                    let center = |y: f32, font, color, text: &str| {
-                        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
-                        job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
-                        let galley = ui.painter().layout_job(job);
-                        let x = rect.center().x - galley.size().x / 2.0;
-                        ui.painter().galley(pos2(x, y), galley, color);
-                    };
-                    center(rect.min.y + 110.0, font(13.0, Weight::Medium), theme::TEXT, &p.name);
-                    let role = p.role.as_deref().filter(|r| !r.is_empty()).unwrap_or(&p.kind);
-                    center(rect.min.y + 130.0, font(12.0, Weight::Regular), theme::MUTED, role);
                 });
             }
         });

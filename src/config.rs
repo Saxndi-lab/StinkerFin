@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::notify::Awaited;
+
 use crate::APP_NAME;
 
 /// What the banner at the top of the home page shows.
@@ -156,6 +158,9 @@ pub struct Settings {
     /// Gives full control over the Seerr server, so it is encrypted like the sign-in.
     #[serde(with = "secret_text")]
     pub seerr_key: String,
+    /// Whether Windows says when a request can be watched.
+    pub tell_ready: bool,
+    pub awaited: Awaited,
     /// The user's own key for omdbapi.com, which has Rotten Tomatoes scores.
     pub omdb_key: String,
 }
@@ -226,6 +231,8 @@ impl Default for Settings {
             download_folder: String::new(),
             update_token: String::new(),
             seerr_address: String::new(),
+            tell_ready: true,
+            awaited: Awaited::default(),
             seerr_key: String::new(),
             omdb_key: String::new(),
         }

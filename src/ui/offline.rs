@@ -38,7 +38,7 @@ impl OnThisPc {
         }
         let mut wish = None;
         let free = offline.free_space();
-        let page = ScrollArea::vertical().id_salt("offline").auto_shrink(false).show(ui, |ui| {
+        ScrollArea::vertical().id_salt("offline").auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.add_space(18.0);
             self.top(ui, &entries, offline.is_online(), free, &mut wish);
@@ -63,7 +63,6 @@ impl OnThisPc {
             }
             ui.add_space(24.0);
         });
-        cx.scrolled = page.state.clamped_offset().y;
         drop(entries);
         match wish {
             Some(Wish::Pause(id)) => offline.pause(&id),
@@ -91,7 +90,7 @@ impl OnThisPc {
             ui.label(egui::RichText::new(about).font(font(13.5, Weight::Medium)).color(theme::MUTED));
             if entries.iter().any(Entry::is_watched) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(super::look::CORNER);
+                    ui.add_space(PAGE_MARGIN);
                     if self.confirm(ui, "watched", "Remove watched") {
                         *wish = Some(Wish::RemoveWatched);
                     }

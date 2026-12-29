@@ -21,6 +21,7 @@ pub const TICKS_PER_SECOND: f64 = 10_000_000.0;
 /// Pictures from The Movie Database, for titles that aren't on the server.
 pub const POSTER: &str = "tmdb-poster";
 pub const WIDE: &str = "tmdb-wide";
+pub const FACE: &str = "tmdb-face";
 const ITEM_FIELDS: &str = "PrimaryImageAspectRatio,Overview,Genres,ChildCount";
 
 /// Saves the server from counting everything that matches, for lists where nobody asks.
@@ -260,6 +261,16 @@ pub struct Item {
     pub media_sources: Vec<MediaSource>,
     pub chapters: Vec<Chapter>,
     pub trickplay: HashMap<String, HashMap<String, Trickplay>>,
+    /// How many trailers are files on the server.
+    pub local_trailer_count: Option<i64>,
+    /// Trailers on websites, nearly always YouTube.
+    pub remote_trailers: Option<Vec<MediaUrl>>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct MediaUrl {
+    pub url: Option<String>,
 }
 
 /// An image the server can render at any size.
@@ -279,7 +290,7 @@ impl Item {
     }
 
     /// Its number at The Movie Database.
-    fn tmdb_id(&self) -> Option<i64> {
+    pub fn tmdb_id(&self) -> Option<i64> {
         self.provider_ids.iter().find(|(k, _)| k.eq_ignore_ascii_case("tmdb"))?.1.as_deref()?.parse().ok()
     }
 
@@ -957,6 +968,10 @@ impl Client {
         self.get(&format!("/Items/{id}"), &[("userId", &self.user_id)])
     }
 
+    pub fn local_trailers(&self, id: &str) -> Result<Vec<Item>> {
+        self.get(&format!("/Items/{id}/LocalTrailers"), &[("userId", &self.user_id)])
+    }
+
     pub fn children(&self, id: &str) -> Result<Vec<Item>> {
         let list: ItemList = self.get(
             "/Items",
@@ -1038,8 +1053,12 @@ impl Client {
     }
 
     pub fn image_url(&self, img: &ImageRef, width: u32) -> String {
-        if matches!(img.kind, POSTER | WIDE) {
-            let sizes: &[u32] = if img.kind == POSTER { &[185, 342, 500, 780] } else { &[780, 1280] };
+        if matches!(img.kind, POSTER | WIDE | FACE) {
+            let sizes: &[u32] = match img.kind {
+                POSTER => &[185, 342, 500, 780],
+                FACE => &[185],
+                _ => &[780, 1280],
+            };
             let size = sizes.iter().find(|s| **s >= width).map_or("original".into(), |s| format!("w{s}"));
             return format!("https://image.tmdb.org/t/p/{size}{}", img.tag);
         }

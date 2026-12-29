@@ -681,6 +681,41 @@ pub fn primary_button(ui: &mut Ui, glyph: &str, text: &str) -> Response {
     response
 }
 
+/// Someone in a row of cast and crew, with a round picture.
+pub fn person_card(ui: &mut Ui, cx: &mut Cx, image: Option<&ImageRef>, name: &str, role: &str, sense: Sense) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(112.0, 160.0), sense);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let face = Rect::from_min_size(rect.min + vec2(6.0, 0.0), vec2(100.0, 100.0));
+    cover_image(ui, cx, face, image, 50, icon::USER);
+    let center = |y: f32, font, color, text: &str| {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
+        let galley = ui.painter().layout_job(job);
+        let x = rect.center().x - galley.size().x / 2.0;
+        ui.painter().galley(pos2(x, y), galley, color);
+    };
+    center(rect.min.y + 110.0, font(13.0, Weight::Medium), theme::TEXT, name);
+    center(rect.min.y + 130.0, font(12.0, Weight::Regular), theme::MUTED, role);
+    if !sense.interactive() {
+        return response;
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    couch::has_outline(&response);
+    if response.hovered() || response.has_focus() {
+        ui.painter().circle_stroke(face.center(), 50.0, egui::Stroke::new(2.0, theme::accent()));
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// As high as `primary_button`, for what is next to it.
+pub fn second_button(ui: &mut Ui, glyph: &str, text: &str) -> Response {
+    let text = icon_text(glyph, text, 15.0, Weight::Medium);
+    let button = egui::Button::new(text).corner_radius(10).min_size(vec2(0.0, 44.0));
+    ui.add(button).on_hover_cursor(CursorIcon::PointingHand)
+}
+
 pub fn pill(ui: &mut Ui, text: &str) {
     egui::Frame::new()
         .fill(theme::surface())

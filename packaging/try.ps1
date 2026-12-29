@@ -22,6 +22,11 @@ if ($log -notmatch ' Started') { throw 'The app did not get as far as showing it
 Stop-Process $app
 $app.WaitForExit()
 
+# A notification, as for a request that can be watched.
+$toast = Start-Process $exe '--notify' -Wait -PassThru
+$name = 'HKCU:\Software\Classes\AppUserModelId\StinkerFin'
+if ($toast.ExitCode -ne 0 -or -not (Test-Path $name)) { throw "The notification failed with $($toast.ExitCode)" }
+
 # What Windows notes about a program over time, together with another program's.
 $other = 'C:\Program Files\Other\other.exe'
 $link = [Environment]::GetFolderPath('Programs') + '\StinkerFin.lnk'
@@ -44,7 +49,7 @@ foreach ($n in $notes) {
 Start-Process "$program\uninstall.exe" '/S' -Wait
 foreach ($i in 1..60) { if (-not (Test-Path $program) -and -not (Test-Path $data)) { break }; Start-Sleep 1 }
 Start-Sleep 1
-foreach ($path in $program, $data, $link, "$windows\Uninstall\StinkerFin") {
+foreach ($path in $program, $data, $link, "$windows\Uninstall\StinkerFin", $name, "$windows\Notifications\Settings\StinkerFin") {
   if (Test-Path $path) { Get-ChildItem $path -Recurse -ErrorAction Ignore | Out-Host; throw "Uninstalling left $path" }
 }
 foreach ($n in $notes) {

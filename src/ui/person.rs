@@ -63,13 +63,12 @@ impl Person {
             }
             return;
         }
-        let page = ScrollArea::vertical().id_salt("person").auto_shrink(false).show(ui, |ui| {
+        ScrollArea::vertical().id_salt("person").auto_shrink(false).show(ui, |ui| {
             ui.add_space(74.0);
             self.header(ui, cx);
             self.library(ui, cx);
             ui.add_space(36.0);
         });
-        cx.scrolled = page.state.clamped_offset().y;
     }
 
     fn server_bio(&self) -> Option<&str> {
@@ -174,7 +173,7 @@ fn life(person: &Item) -> String {
 }
 
 /// "1956-07-09T00:00:00Z" as "July 9, 1956".
-fn long_date(iso: &str) -> Option<String> {
+pub fn long_date(iso: &str) -> Option<String> {
     const MONTHS: [&str; 12] = [
         "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
         "December",

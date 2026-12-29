@@ -249,6 +249,9 @@ Section "Uninstall"
   !insertmacro Unpin "$SMPROGRAMS\${NAME}.lnk"
   Delete "$SMPROGRAMS\${NAME}.lnk"
   DeleteRegKey HKCU "${UNINST}"
+  ; Its name and switches for notifications. "--forget" does this too.
+  DeleteRegKey HKCU "Software\Classes\AppUserModelId\${NAME}"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\${NAME}"
   !insertmacro Forget "Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache" 0
   !insertmacro Forget "${EXPLORER}\FeatureUsage\AppSwitched" 0
   !insertmacro Forget "${EXPLORER}\FeatureUsage\AppLaunch" 0

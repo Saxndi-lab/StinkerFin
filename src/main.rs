@@ -11,14 +11,17 @@ mod discord;
 mod filter;
 mod images;
 mod mpv;
+mod notify;
 mod offline;
 mod pad;
 mod player;
+mod release;
 mod rtx;
 mod seerr;
 mod start;
 mod syncplay;
 mod tasks;
+mod trailer;
 mod ui;
 mod update;
 mod web;
@@ -34,7 +37,14 @@ fn main() {
     // The uninstaller asks for this, because the driver's settings aren't within its reach.
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--forget") {
+        notify::system::forget();
         std::process::exit(!rtx::forget_app() as i32);
+    }
+    // For the test on real Windows before a version is published.
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--notify") {
+        let shown = notify::system::show(&notify::Notice::example(), || {});
+        std::process::exit(shown.is_err() as i32);
     }
     start::begin();
     rtx::init();

@@ -73,7 +73,7 @@ The download button on a page, or in the menu of a title, keeps the original fil
 
 ## Home page
 
-"Customize" at the top right of every page changes what is at the top (a suggestion, what you were watching, or nothing), which rows are shown and in what order (drag them, or use the arrows), the poster size, and the app's colors. Suggestions are titles you haven't watched, from your own library except for the last row:
+"Customize" in the sidebar opens next to whichever page you are on. It changes what is at the top (a suggestion, what you were watching, or nothing), which rows are shown and in what order (drag them, or use the arrows), the poster size, and the app's colors. Suggestions are titles you haven't watched, from your own library except for the last row:
 
 - At the top, 16 of them to click through with the arrows, the dots, or the left and right arrow keys, starting with the genres you watch most. The next one comes by itself every 10 seconds, unless you switch that off in "Customize".
 - "Because you watched ...": titles similar to the last ones you watched.
@@ -100,6 +100,10 @@ In a large library, "Scroll speed" in Settings > Browsing makes the mouse wheel 
 
 Requests are made as the Seerr user linked to your Jellyfin account, so your limits and approvals apply. If there is no such user, they are made as the owner of the key. The key gives full control of Seerr. It is encrypted for your Windows account. Posters on these pages come from image.tmdb.org.
 
+The page of a title to request also has its trailer, the cast and crew, the platform it was released on, and the release country.
+
+Windows tells you when something you requested can be watched, while the app is open or the next time it opens. The switch for it is in Settings > Seerr.
+
 "Downloads" in the sidebar shows how far requested titles are, with the size and the time left. The numbers come from the download queues of Radarr and Sonarr, which Seerr reads once a minute if "Enable Scan" is on for that server in Seerr's settings. You see your own requests, or everyone's if Seerr lets you view them.
 
 ## Cast to device
@@ -118,6 +122,10 @@ Requests are made as the Seerr user linked to your Jellyfin account, so your lim
 Switch on "Show what I'm watching" in Settings > Discord. The Discord desktop app has to be running, with activity sharing on in its Activity Privacy settings.
 
 Only the title, episode and time are shared. Posters are left out, because showing them would reveal your server's address.
+
+## Trailers
+
+"Trailer" first looks for a trailer on your server and plays it in the app. Otherwise it opens the one that Jellyfin or Seerr knows, which is nearly always at YouTube, in your browser. If there is none, it opens a search at YouTube.
 
 ## Scores and biographies
 

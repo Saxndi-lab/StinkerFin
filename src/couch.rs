@@ -33,8 +33,6 @@ struct Marks {
     /// The page in the sidebar that is open.
     sidebar: Option<Id>,
     back: Option<Id>,
-    /// Is on every page, so no page starts with it.
-    everywhere: Option<Id>,
     outlined: Option<Id>,
     sideways: Option<Id>,
     stays_open: bool,
@@ -69,11 +67,6 @@ pub fn is_open_page(r: &Response) {
 
 pub fn is_back(r: &Response) {
     mark(&r.ctx, |m| m.back = Some(r.id));
-}
-
-/// A button that every page has, so what a page is about comes first.
-pub fn is_everywhere(r: &Response) {
-    mark(&r.ctx, |m| m.everywhere = Some(r.id));
 }
 
 /// For widgets that show by themselves that they are chosen.
@@ -452,9 +445,9 @@ impl Couch {
         }
         let first = widgets
             .iter()
-            .filter(|w| Some(w.0) != marks.back && Some(w.0) != marks.everywhere && w.1.center().x >= content.min.x)
+            .filter(|w| Some(w.0) != marks.back && w.1.center().x >= content.min.x)
             .min_by_key(|w| ((w.1.min.y / 24.0) as i32, w.1.min.x as i32));
-        first.map(|w| w.0).or(marks.back.filter(known)).or(marks.everywhere.filter(known)).or(widgets.first().map(|w| w.0))
+        first.map(|w| w.0).or(marks.back.filter(known)).or(widgets.first().map(|w| w.0))
     }
 
     /// After a page has drawn: shows what is chosen, and the keyboard.

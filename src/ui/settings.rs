@@ -21,7 +21,7 @@ pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str, others: &[(String,
     let tab_id = ui.scope_id().with("settings tab");
     let mut tab: Tab = ui.data(|d| d.get_temp(tab_id)).unwrap_or_default();
     let notes = tab == Tab::PatchNotes;
-    let page = ScrollArea::vertical().id_salt(("settings", notes)).auto_shrink(false).show(ui, |ui| {
+    ScrollArea::vertical().id_salt(("settings", notes)).auto_shrink(false).show(ui, |ui| {
         egui::Frame::new().inner_margin(egui::Margin::symmetric(PAGE_MARGIN as i8, 24)).show(ui, |ui| {
             ui.set_max_width(ui.available_width().min(720.0));
             ui.heading("Settings");
@@ -160,7 +160,6 @@ pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str, others: &[(String,
         });
     });
     ui.data_mut(|d| d.insert_temp(tab_id, tab));
-    cx.scrolled = page.state.clamped_offset().y;
     if *cx.settings != before {
         cx.actions.push(Action::SaveSettings);
     }
@@ -264,6 +263,15 @@ fn seerr(ui: &mut Ui, cx: &mut Cx) {
             (None, None) => {}
         }
     });
+    if filled {
+        let detail = "Windows shows a notification while the app is open, or the next time it opens.";
+        setting(ui, "Tell me when a request is ready", detail, |ui| {
+            switch(ui, &mut cx.settings.tell_ready, "Tell me when a request is ready");
+            if cfg!(windows) && cx.settings.tell_ready && ui.button("Show an example").clicked() {
+                cx.actions.push(Action::TryNotice);
+            }
+        });
+    }
     ui.add_space(4.0);
 }
 

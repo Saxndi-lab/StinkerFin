@@ -7,8 +7,13 @@ Removed, and Known limits. The release pages of versions before 0.5.0 were added
 ## 0.5.6 (2026-12-29)
 
 ### Added
-- The "Customize" button is on every page now, at the top right, so you can change layouts and colors where you see them.
+- "Trailer" on the pages of movies, shows and episodes, on titles to request, and on the suggestions of the home page. A trailer that is a file on your server plays in the app. Others open at YouTube in your browser. If none is known, the button searches YouTube for it.
+- Pages of titles to request show the cast and crew, the platform they were released on, the release country, and where they are streaming now.
+- Windows tells you when something you requested can be watched. A click on the notification opens the title. This works while the app is open, or the next time it opens. Settings > Seerr has a switch for it, and a button that shows an example.
 - "Patch notes" in Settings shows what is new in this version, and in all versions before it.
+
+### Changed
+- "Customize" moved from the home page to the sidebar, so it is there on every page. It opens next to the page you are on, and the page moves aside, so you see what changes.
 
 ### Fixed
 - In a narrow window, the filters under "Discover" covered "Your requests", and the switches in Settings were outside the window.

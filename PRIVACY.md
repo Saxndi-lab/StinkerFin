@@ -11,7 +11,7 @@ Effective December 29, 2026. It covers StinkerFin, the app for Windows that is p
 StinkerFin keeps its data in `%LOCALAPPDATA%\StinkerFin`:
 
 - The addresses and names of your Jellyfin servers, your user names, and an access token for each sign-in. Your password is sent to your server when you sign in and is never saved.
-- Which titles you removed from "Next up".
+- Which titles you removed from "Next up", and the numbers of your requests in Seerr that aren't ready yet.
 - Your settings, including the address and key of Seerr, a GitHub token, and an OMDb key, if you entered any.
 - A random number that tells your server which device is signed in.
 - Copies of artwork, so that pages open faster.
@@ -21,7 +21,7 @@ StinkerFin keeps its data in `%LOCALAPPDATA%\StinkerFin`:
 
 The access tokens, the Seerr key and the GitHub token are encrypted for your Windows account. Everything else there isn't, including the OMDb key, so anyone who can open your Windows account's files can read it.
 
-StinkerFin also saves its installation in the Windows registry and, with an NVIDIA card, a profile for itself in NVIDIA's driver, which keeps RTX HDR for games off the app.
+StinkerFin also saves its installation and its name for notifications in the Windows registry and, with an NVIDIA card, a profile for itself in NVIDIA's driver, which keeps RTX HDR for games off the app.
 
 ## What is sent, and to whom
 
@@ -31,7 +31,7 @@ Whoever you connect to sees your IP address, as with any connection on the inter
 |---|---|---|
 | **Your Jellyfin server** | Whenever you use the app | Your sign-in, the name of your PC, the random device number, the app's version, and what you do there: what you open, search, play, rate or mark, and how far you watched |
 | **Your Seerr server** | Only if you connect it in the settings | Your key, your searches and requests, and which Seerr user they are for |
-| **TMDB** (image.tmdb.org) | On pages with titles to request through Seerr | Which posters are loaded, and so which titles you look at there |
+| **TMDB** (image.tmdb.org) | On pages with titles to request through Seerr | Which posters and pictures of the cast are loaded, and so which titles you look at there |
 | **IMDb** (datasets.imdbws.com) | When you open a title that has an IMDb number, at most about once a week | Nothing about the title. The app fetches the list of all scores |
 | **OMDb** (omdbapi.com) | Only if you enter an OMDb key, when you open a title | Your key and the title's IMDb number |
 | **Wikipedia** (en.wikipedia.org) | When you open a person your server has no biography for | The person's name |
@@ -43,7 +43,7 @@ Whoever you connect to sees your IP address, as with any connection on the inter
 
 To find devices, the app asks your local network for Jellyfin servers on the sign-in page and for Chromecasts on the cast page.
 
-Links to websites, such as IMDb or Rotten Tomatoes, open in your browser, where those sites' own rules apply.
+Links to websites, such as IMDb, Rotten Tomatoes or a trailer at YouTube, open in your browser, where those sites' own rules apply.
 
 Your Jellyfin and Seerr servers are run by you or by someone you know, and that person decides what is kept there. Ask them about it. For the other services, see the policies of [TMDB](https://www.themoviedb.org/privacy-policy), [IMDb](https://www.imdb.com/privacy), [OMDb](https://www.omdbapi.com/legal.htm), [Wikipedia](https://foundation.wikimedia.org/wiki/Policy:Privacy_policy), [GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement), [NVIDIA](https://www.nvidia.com/en-us/privacy-policy/), [Discord](https://discord.com/privacy) and [Google](https://policies.google.com/privacy).
 

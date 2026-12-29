@@ -10,17 +10,19 @@ use super::browse::SearchBox;
 use super::filters::filters;
 use super::theme::{self, Weight, font, icon_font};
 use super::widgets::{
-    CardShape, Form, PAGE_MARGIN, Text, text_below, text_beside, cover_image, error_notice, icon_text, notice, pill, primary_button, score_pills, segments,
+    CardShape, Form, PAGE_MARGIN, Text, text_below, text_beside, cover_image, error_notice, icon_text, notice, person_card, pill, primary_button, row, second_button, score_pills, segments,
     section_title, title_banner,
 };
 use super::layouts::{self, Entry};
-use super::{Action, Cx, look};
+use super::person::long_date;
+use super::{Action, Cx};
 use crate::api::{ImageRef, Item};
 use crate::couch;
 use crate::filter::{Filter, Length};
 use crate::seerr::{Availability, Kind, Quality, Seerr, Shelf, Shelved, Title};
 use crate::tasks::Load;
 use crate::web::{self, Scores};
+use crate::{release, trailer};
 
 const COLUMN_GAP: f32 = 18.0;
 
@@ -386,7 +388,7 @@ impl ShelfPage {
             ui.label(egui::RichText::new(self.shelf.name()).font(font(24.0, Weight::Bold)));
             let mut filter = self.filter;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(look::CORNER);
+                ui.add_space(PAGE_MARGIN);
                 filters(ui, &mut filter, self.shelf.knows_length());
             });
             if filter != self.filter {
@@ -509,7 +511,7 @@ impl TitlePage {
             self.load(ui.ctx(), &seerr);
             cx.actions.push(Action::Requested);
         }
-        let page = ScrollArea::vertical().id_salt("title").auto_shrink(false).show(ui, |ui| {
+        ScrollArea::vertical().id_salt("title").auto_shrink(false).show(ui, |ui| {
             let width = ui.available_width();
             let down = title_banner(ui, cx, self.title.backdrop().as_ref(), 330.0);
             ui.add_space(down);
@@ -525,9 +527,61 @@ impl TitlePage {
                     self.facts(ui, cx, &seerr);
                 });
             });
+            self.people(ui, cx);
+            self.release(ui);
             ui.add_space(36.0);
         });
-        cx.scrolled = page.state.clamped_offset().y;
+    }
+
+    fn people(&self, ui: &mut Ui, cx: &mut Cx) {
+        let people = self.title.more.people();
+        if people.is_empty() {
+            return;
+        }
+        ui.add_space(24.0);
+        row(ui, "Cast and crew", |ui| {
+            for person in people {
+                person_card(ui, cx, person.face().as_ref(), &person.name, person.role(), Sense::hover());
+            }
+        });
+    }
+
+    /// Where it came out, once the details are here.
+    fn release(&self, ui: &mut Ui) {
+        if self.full.value.is_none() {
+            return;
+        }
+        let more = &self.title.more;
+        let unknown = || "Not known".to_owned();
+        let country = more.release_country().map(|(country, day)| match day.and_then(long_date) {
+            Some(day) => format!("{country}  ·  {day}"),
+            None => country,
+        });
+        let mut facts = vec![
+            ("Platform", more.platform().unwrap_or_else(unknown)),
+            ("Release country", country.unwrap_or_else(unknown)),
+        ];
+        facts.extend(more.made_in().map(|c| ("Made in", c)));
+        let region = release::region();
+        let streams = more.streams_on(&region);
+        let from_just_watch = streams.is_some();
+        facts.extend(streams.map(|s| ("Streaming now", format!("{s}  ·  {}", release::country_name(&region)))));
+        ui.add_space(24.0);
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(PAGE_MARGIN as i8, 0)).show(ui, |ui| {
+            section_title(ui, "Release");
+            ui.add_space(4.0);
+            egui::Grid::new("release").num_columns(2).spacing(vec2(28.0, 10.0)).show(ui, |ui| {
+                for (name, value) in facts {
+                    ui.label(egui::RichText::new(name).font(font(14.0, Weight::Regular)).color(theme::MUTED));
+                    ui.add(egui::Label::new(egui::RichText::new(value).font(font(14.0, Weight::Medium))).wrap());
+                    ui.end_row();
+                }
+            });
+            if from_just_watch {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Streaming services by JustWatch.").small().color(theme::MUTED));
+            }
+        });
     }
 
     fn facts(&mut self, ui: &mut Ui, cx: &mut Cx, seerr: &Arc<Seerr>) {
@@ -548,6 +602,10 @@ impl TitlePage {
                 let kind = if title.media_type == Kind::Tv { "Series" } else { "Movie" };
                 let (id, name) = (id.to_owned(), title.name().to_owned());
                 cx.actions.push(Action::Open(Item { id, name, kind: kind.into(), ..Default::default() }));
+            }
+            if self.full.value.is_some() && second_button(ui, icon::FILM_STRIP, "Trailer").clicked() {
+                let page = title.more.trailer().unwrap_or_else(|| trailer::search(title.name(), title.year()));
+                ui.ctx().open_url(egui::OpenUrl::new_tab(page));
             }
         });
         for error in [&self.full.error, &self.sending.error].into_iter().flatten() {
