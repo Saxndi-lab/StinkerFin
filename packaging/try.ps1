@@ -23,9 +23,12 @@ Stop-Process $app
 $app.WaitForExit()
 
 # A notification, as for a request that can be watched.
-$toast = Start-Process $exe '--notify' -Wait -PassThru
+$toast = Start-Process $exe '--notify' -Wait -PassThru -RedirectStandardError "$env:TEMP\notify.txt"
 $name = 'HKCU:\Software\Classes\AppUserModelId\StinkerFin'
-if ($toast.ExitCode -ne 0 -or -not (Test-Path $name)) { throw "The notification failed with $($toast.ExitCode)" }
+if (-not (Test-Path $name)) { throw 'The app did not note its name for notifications' }
+# The service for them may be off on a server, so this alone doesn't stop anything.
+if ($toast.ExitCode -eq 0) { Write-Host 'Windows took the notification' }
+else { Write-Host "::warning::The notification failed: $(Get-Content "$env:TEMP\notify.txt" -Raw)" }
 
 # What Windows notes about a program over time, together with another program's.
 $other = 'C:\Program Files\Other\other.exe'

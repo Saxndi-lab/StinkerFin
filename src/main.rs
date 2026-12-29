@@ -43,8 +43,13 @@ fn main() {
     // For the test on real Windows before a version is published.
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--notify") {
-        let shown = notify::system::show(&notify::Notice::example(), || {});
-        std::process::exit(shown.is_err() as i32);
+        match notify::system::show(&notify::Notice::example(), || {}) {
+            Ok(()) => std::process::exit(0),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
     }
     start::begin();
     rtx::init();

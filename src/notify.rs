@@ -206,6 +206,7 @@ pub mod system {
     fn register() -> Result<(), String> {
         let picture = crate::config::data_dir().join("icon.png");
         if !picture.exists() {
+            let _ = std::fs::create_dir_all(crate::config::data_dir());
             std::fs::write(&picture, include_bytes!("../assets/icon.png")).map_err(|e| e.to_string())?;
         }
         for (name, value) in [("DisplayName", crate::APP_NAME), ("IconUri", &*picture.to_string_lossy())] {
