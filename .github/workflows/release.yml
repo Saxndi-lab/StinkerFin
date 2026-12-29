@@ -19,7 +19,7 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -46,16 +46,29 @@ jobs:
           fi
       - name: Install tools
         if: steps.version.outputs.new
+        timeout-minutes: 15
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update
-          sudo apt-get install -y mingw-w64 nsis p7zip-full cmake ninja-build zip pkg-config libudev-dev
+          # A package server that stops answering held this up for good once.
+          for try in 1 2 3; do
+            sudo -E timeout -k 10 240 bash -ec '
+              apt="apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60"
+              dpkg --configure -a
+              $apt update
+              $apt install -y mingw-w64 nsis p7zip-full cmake ninja-build zip pkg-config libudev-dev
+            ' && break
+            [ "$try" -lt 3 ] || exit 1
+          done
           rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu
           rustup default stable
       - name: Test
         if: steps.version.outputs.new
+        timeout-minutes: 25
         run: cargo test --locked
       - name: Build
         if: steps.version.outputs.new
+        timeout-minutes: 30
         run: packaging/build.sh
       - name: Publish
         if: steps.version.outputs.new
