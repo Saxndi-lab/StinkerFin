@@ -118,7 +118,7 @@ On the pages of titles to request, Seerr looks up the scores: IMDb and Rotten To
 
 StinkerFin looks for a newer release of this repository when it starts, and offers it in the sidebar. It downloads the installer, compares its checksum with the one GitHub lists, installs it and opens again.
 
-To publish a version, raise it in `Cargo.toml`, describe it in `CHANGELOG.md`, and push to `main`. GitHub then tests and builds it, and publishes a release with that text and the installer as an `.exe` and a `.zip`. Actions > Release > Run workflow does the same by hand. While the repository is private, the app needs a token to see the releases: create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) that has only this repository and only "Contents: Read-only", and paste it in Settings > Updates.
+To publish a version, raise it in `Cargo.toml`, describe it in `CHANGELOG.md`, and push to `main`, in a commit that doesn't change `.github/workflows`, because GitHub refuses to publish such a commit. GitHub then tests and builds it, and publishes a release with that text and the installer as an `.exe` and a `.zip`. Actions > Release > Run workflow does the same by hand. While the repository is private, the app needs a token to see the releases: create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) that has only this repository and only "Contents: Read-only", and paste it in Settings > Updates.
 
 ## Building
 

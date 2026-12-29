@@ -6,7 +6,7 @@ name: Release
 on:
   push:
     branches: [main]
-    paths: [Cargo.toml, CHANGELOG.md, .github/workflows/release.yml]
+    paths: [Cargo.toml, CHANGELOG.md]
   workflow_dispatch:
 
 permissions:
@@ -23,7 +23,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Look whether this version is out already
         id: version
         run: |
@@ -36,6 +36,12 @@ jobs:
             gh release edit "v$version" --notes-file "$RUNNER_TEMP/notes.md"
             echo "::notice::v$version is out already, so only its notes were updated. Raise the version in Cargo.toml to publish a new one."
           else
+            # GitHub refuses to publish a commit that changes a workflow. Better to know before the long build.
+            files=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.files[].filename')
+            if grep -q '^\.github/workflows/' <<<"$files"; then
+              echo "::error::This commit changes a workflow, so GitHub won't publish it. Raise the version in a commit of its own."
+              exit 1
+            fi
             echo "new=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Install tools
