@@ -22,6 +22,7 @@ Removed, and Known limits. The release pages of versions before 0.5.0 were added
 
 ### Fixed
 - In a narrow window, the filters under "Discover" covered "Your requests", and the switches in Settings were outside the window.
+- In the List layout, "Because you watched" on the home page had no descriptions.
 - In a narrow window, the filters of a library covered its name.
 - In a low window, "Couch mode" and "Settings" were missing at the bottom of the sidebar. It scrolls now.
 

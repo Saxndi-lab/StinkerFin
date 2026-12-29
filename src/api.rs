@@ -1118,7 +1118,7 @@ impl Client {
 
     pub fn similar(&self, id: &str) -> Result<Vec<Item>> {
         let list: ItemList = self
-            .get(&format!("/Items/{id}/Similar"), &[("userId", &self.user_id), ("limit", "16")])?;
+            .get(&format!("/Items/{id}/Similar"), &[("userId", &self.user_id), ("limit", "16"), ("fields", ITEM_FIELDS)])?;
         Ok(list.items)
     }
 
