@@ -9,6 +9,7 @@ Removed, and Known limits. Versions before 0.5.0 have no release page of their o
 ### Added
 - Frame generation for RTX 20 and 30 cards. NVIDIA's own only runs on RTX 40 and later, so older cards use the open model RIFE, which comes with the app.
 - "Method" in the frame generation menu lets RTX 40 and 50 cards use RIFE as well.
+- Releases on GitHub have this changelog, and a ZIP next to the installer.
 
 ### Changed
 - The RTX menu detects the graphics card and only offers what it can do.
