@@ -168,6 +168,8 @@ pub struct State {
     pub audio_out: String,
     pub dropped: String,
     pub fps: String,
+    /// Frames per second after filters, by their times.
+    pub filtered_fps: String,
     /// Of the screen.
     pub display_fps: String,
 }
@@ -193,7 +195,7 @@ pub struct Mpv {
 /// Observed properties whose changes need a redraw.
 const FLAGS: [&str; 3] = ["pause", "paused-for-cache", "seeking"];
 const NUMBERS: [&str; 4] = ["time-pos", "duration", "demuxer-cache-time", "speed"];
-const STRINGS: [&str; 10] = [
+const STRINGS: [&str; 11] = [
     "track-list",
     "video-params",
     "video-out-params",
@@ -203,6 +205,7 @@ const STRINGS: [&str; 10] = [
     "audio-out-params",
     "frame-drop-count",
     "container-fps",
+    "estimated-vf-fps",
     "display-fps",
 ];
 
@@ -318,6 +321,9 @@ impl Mpv {
 pub fn hdr_is_on(window: i64) -> bool {
     use windows_sys::Win32::Devices::Display::*;
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow};
+    if cfg!(debug_assertions) && std::env::var_os("STINKERFIN_HDR").is_some() {
+        return true;
+    }
     // SAFETY: plain calls with buffers of the sizes that are passed along.
     unsafe {
         let mut monitor: MONITORINFOEXW = std::mem::zeroed();
@@ -461,6 +467,7 @@ unsafe fn apply_property(prop: &EventProperty, s: &mut State) -> bool {
                     "audio-out-params" => s.audio_out = v,
                     "frame-drop-count" => s.dropped = v,
                     "container-fps" => s.fps = v,
+                    "estimated-vf-fps" => s.filtered_fps = v,
                     "display-fps" => s.display_fps = v,
                     _ => {}
                 }

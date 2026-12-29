@@ -7,6 +7,7 @@ Removed, and Known limits. Versions before 0.5.0 have no release page of their o
 ## 0.5.1 (2026-12-29)
 
 ### Added
+- Upscaling, frame generation and HDR from normal video on AMD cards, and mostly on Intel and older NVIDIA cards too. The "AI" button in the player opens the menu. Upscaling uses AMD's FSR or the open AI model ArtCNN, frame generation uses RIFE or AMD's own.
 - Several accounts and servers. Add them in Settings > Accounts and switch between them without signing in again. Each server keeps its own Seerr settings.
 - "Deep black for OLED screens" under Customize > Background. Pages, panels, menus and the title bar are fully black with it.
 
@@ -15,6 +16,10 @@ Removed, and Known limits. Versions before 0.5.0 have no release page of their o
 
 ### Removed
 - The field for the Application ID in the settings.
+
+### Known limits
+- The features for AMD cards haven't been tried on a real AMD card yet. Please report how they run on yours.
+- AMD's own frame generation always doubles. For 4x and 6x the app uses RIFE, which is heavier.
 
 ## 0.5.0 (2026-12-28)
 

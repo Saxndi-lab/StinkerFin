@@ -219,6 +219,13 @@ pub struct Player {
     /// Whether NVIDIA's libraries hold memory of the graphics card for this video.
     rtx_holds: bool,
     rtx_size: (Vec2, Instant),
+    /// What does the same on cards that aren't RTX: the shader that enlarges, and whether
+    /// mpv makes HDR.
+    shader: &'static str,
+    makes_hdr: bool,
+    /// Since when AMD's frames should be coming without a break, and whether they didn't.
+    amd_since: Option<Instant>,
+    amd_failed: bool,
     window: i64,
     hdr_seen: Cell<(bool, Option<Instant>)>,
 
@@ -457,6 +464,8 @@ fn mpv_options(settings: &Settings) -> Vec<(&'static str, String)> {
         ("network-timeout", "30".into()),
         ("tls-verify", "yes".into()),
         ("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5".into()),
+        // Windows takes seconds to prepare the shaders of the AI levels, so only once.
+        ("gpu-shader-cache-dir", crate::config::data_dir().join("shader-cache").to_string_lossy().into_owned()),
     ];
     if settings.audio_passthrough {
         o.push(("audio-spdif", "ac3,eac3,dts-hd,truehd".into()));
@@ -526,6 +535,10 @@ impl Player {
             rtx_since: Instant::now(),
             rtx_holds: false,
             rtx_size: (Vec2::ZERO, Instant::now()),
+            shader: "",
+            makes_hdr: false,
+            amd_since: None,
+            amd_failed: false,
             window,
             hdr_seen: Cell::default(),
             menu: None,
@@ -685,6 +698,7 @@ impl Player {
         settings.rtx_frames = self.settings.rtx_frames;
         settings.rtx_model = self.settings.rtx_model;
         settings.rtx_rife = self.settings.rtx_rife;
+        settings.amd_frames = self.settings.amd_frames;
         settings.rtx_hdr = self.settings.rtx_hdr;
         settings.rtx_rates = self.settings.rtx_rates;
     }
@@ -1675,7 +1689,7 @@ impl Player {
             (1, icon::INFO, self.show_stats),
             (2, icon::GAUGE, self.menu == Some(Menu::Speed) || s.speed != 1.0),
             (5, icon::SLIDERS_HORIZONTAL, self.menu == Some(Menu::Quality) || self.settings.max_bitrate > 0),
-            (8, "", self.menu.is_some_and(Menu::is_rtx) || !self.rtx.is_empty()),
+            (8, "", self.menu.is_some_and(Menu::is_rtx) || self.enhances()),
             (3, icon::SUBTITLES, matches!(self.menu, Some(Menu::Subtitles | Menu::FindSubtitles | Menu::Languages))),
             (4, icon::WAVEFORM, self.menu == Some(Menu::Audio)),
             (7, icon::PICTURE_IN_PICTURE, false),
@@ -1688,7 +1702,8 @@ impl Player {
             if n == 8 {
                 right -= 4.0 * k;
                 let colour = if active { theme::accent_hex() } else { WHITE };
-                c.text(pos2(right, y), Align::Center, 14.0 * k, true, colour, 0.95, "RTX");
+                let label = if crate::rtx::card().is_rtx() { "RTX" } else { "AI" };
+                c.text(pos2(right, y), Align::Center, 14.0 * k, true, colour, 0.95, label);
             }
             if button(c, pos2(right, y), d, glyph, false, active) {
                 hit = Some(n);
@@ -1922,7 +1937,7 @@ impl Player {
                 let mut rows = vec![open("Subtitles", Menu::Subtitles), open("Sound", Menu::Audio)];
                 rows.push(open("Quality", Menu::Quality));
                 if cfg!(windows) {
-                    rows.push(open("NVIDIA RTX", Menu::Rtx));
+                    rows.push(open(rtx_menu::title(), Menu::Rtx));
                 }
                 if self.group.is_none() {
                     rows.push(open("Speed", Menu::Speed));
@@ -2284,7 +2299,7 @@ impl Player {
                     v.hw_pixelformat.as_deref().or(v.pixelformat.as_deref()).unwrap_or("?")
                 ),
             ),
-            ("RTX", self.rtx_text(s)),
+            (if crate::rtx::card().is_rtx() { "RTX" } else { "Enhanced" }, self.rtx_text(s)),
             ("Audio", s.audio_codec.clone()),
             (
                 "Output",

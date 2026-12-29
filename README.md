@@ -5,6 +5,7 @@ A fast, native [Jellyfin](https://jellyfin.org) client for Windows 11, written i
 - **Plays the original file.** Video goes through libmpv with FFmpeg, so HEVC, AV1, VP9, H.264, MPEG-2, VC-1, Dolby and DTS audio, and ASS, PGS and SRT subtitles play without the server converting them. If a file won't open, the app asks the server to convert it.
 - **Hardware decoding, HDR and Dolby Vision** through mpv's Direct3D 11 output.
 - **NVIDIA RTX.** Upscaling at named levels, frame generation up to 6x, and RTX HDR, in the player's own RTX menu. See [NVIDIA RTX](#nvidia-rtx).
+- **The same kind of features on AMD and other cards**, with open models and AMD's own frame generation. See [AMD and other cards](#amd-and-other-cards).
 - **Couch mode** for a TV and a gamepad. See [Couch mode](#couch-mode).
 - **Downloads for offline use**, with progress that goes back to the server later.
 - **Light on resources.** The interface is drawn by the graphics card, only redraws when something changes, and lays out only what is on screen.
@@ -57,6 +58,14 @@ A on a text field opens a keyboard on the screen.
 - **Show frame rates**, a small display with the original frame rate and the measured new one.
 
 The levels and NVIDIA's frame generation need a part of NVIDIA's Video Effects SDK (236 MB, or 50 MB for RTX 20 and 30) and driver 570.65 or later. The app downloads it from NVIDIA once you accept NVIDIA's license in the menu, checks it, and keeps it in `%LOCALAPPDATA%\StinkerFin\nvidia`. Until then, the driver's filter steps in. If something doesn't work on your card, the menu says why, and the rest goes on.
+
+## AMD and other cards
+
+NVIDIA's libraries only run on RTX cards. On all others, the button is called "AI" and opens "Enhance video", where other methods do the same jobs. All of it comes with the app.
+
+- **Upscaling.** Low is AMD's FSR 1. Medium and High are the open AI model ArtCNN in two sizes. "Video is: Noisy or soft" picks a version of it that also cleans and sharpens.
+- **Frame generation** at 2x, 4x or 6x with RIFE, on any card with Vulkan. On AMD cards, "Method" switches to the frame generation in AMD's driver, which is much lighter and always doubles. If the driver or card doesn't have it, the player goes on with RIFE.
+- **Normal video to HDR**, while HDR is on in Windows. The player does this with a fixed formula, not with AI as RTX HDR does.
 
 ## Offline use
 
@@ -161,7 +170,8 @@ mpv has a filter for VapourSynth scripts. The app exports the few functions that
 - `STINKERFIN_MPV_LOG=<file>` writes a player log. **It contains your access token**, so remove that before sharing it.
 - `STINKERFIN_MPV_OPTIONS="hwdec=no;vo=gpu"` overrides mpv options.
 - `STINKERFIN_NVIDIA=<folder>` loads NVIDIA's libraries, or the stand-in, from there.
-- `STINKERFIN_CARD=7.5` pretends that there is an RTX 20. 8.6 is an RTX 30, 8.9 an RTX 40 and 12.0 an RTX 50.
+- `STINKERFIN_CARD=7.5` pretends that there is an RTX 20. 8.6 is an RTX 30, 8.9 an RTX 40 and 12.0 an RTX 50. `amd` is a card from AMD and `other` one from anybody else.
+- `STINKERFIN_HDR=1` pretends that HDR is on in Windows, in debug builds.
 - `STINKERFIN_RIFE=<folder>` loads `rife.dll` and its model from there, and `STINKERFIN_RIFE_CPU=1` lets it run without a graphics card, very slowly.
 - `STINKERFIN_PAD=<file>` reads gamepad buttons from words added to a file, such as `Down A`.
 
