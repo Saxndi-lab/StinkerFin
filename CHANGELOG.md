@@ -11,7 +11,7 @@ Removed, and Known limits. The release pages of versions before 0.5.0 were added
 - The suggestions at the top of the home page change by themselves, every 10 seconds with a slow blend. They wait while the mouse is on the text or the buttons. "Customize" has a switch for it.
 - "See all" next to Trending, Popular movies and Popular shows on the Requests page opens a grid that goes on as you scroll.
 - "Popular anime" under "Discover", with shows and movies.
-- Rest the mouse on a title to request for 2 seconds to see what it is about, with its scores from IMDb and Rotten Tomatoes. A click still opens its page.
+- Rest the mouse on a title to request for 2 seconds to see what it is about, with its scores from IMDb and Rotten Tomatoes. A click still opens its page. "Customize" on the home page has a switch for it.
 
 ### Changed
 - The pages of movies and shows have a larger banner with the whole picture, like the home page. So do the pages of titles to request.

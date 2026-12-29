@@ -47,6 +47,8 @@ pub struct Look {
     pub banner: Banner,
     /// Whether the banner goes on to the next suggestion by itself.
     pub banner_turns: bool,
+    /// Whether a title to request shows what it is about while the mouse rests on it.
+    pub glances: bool,
     /// In the user's order. Rows that aren't listed come after these.
     pub rows: Vec<HomeRow>,
     pub card_size: CardSize,
@@ -61,6 +63,7 @@ impl Default for Look {
         Self {
             banner: Banner::default(),
             banner_turns: true,
+            glances: true,
             rows: vec![],
             card_size: CardSize::default(),
             accent: [157, 123, 255],

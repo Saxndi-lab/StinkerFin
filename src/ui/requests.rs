@@ -68,7 +68,7 @@ fn title_card(ui: &mut Ui, cx: &mut Cx, title: &Title, width: f32) {
     let at = pos2(rect.min.x, y + used + 2.0);
     text_block(ui, at, width, 1, font(12.0, Weight::Regular), theme::MUTED, &kind_and_year(title));
     let rests = if couch::without_mouse(ui.ctx()) { response.has_focus() } else { response.hovered() };
-    if rests {
+    if rests && cx.settings.look.glances {
         cx.glance.rest_on(ui.ctx(), title, art);
     }
     if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {

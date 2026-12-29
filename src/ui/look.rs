@@ -37,7 +37,7 @@ const WIDTH: f32 = 420.0;
 const GAP: f32 = 10.0;
 
 /// `rows` holds the id and title of each row that the home page can show.
-pub fn panel(ui: &mut Ui, look: &mut Look, rows: &[(String, String)]) {
+pub fn panel(ui: &mut Ui, look: &mut Look, rows: &[(String, String)], has_seerr: bool) {
     let before = look.clone();
     ui.set_width(WIDTH);
     ui.spacing_mut().item_spacing = vec2(GAP, GAP);
@@ -66,7 +66,7 @@ pub fn panel(ui: &mut Ui, look: &mut Look, rows: &[(String, String)]) {
     let height = ui.ctx().content_rect().height() - 220.0;
     let scroll = egui::ScrollArea::vertical().id_salt(tab as u8).max_height(height).min_scrolled_height(height);
     scroll.show(ui, |ui| match tab {
-        Tab::Layout => layout(ui, look, rows),
+        Tab::Layout => layout(ui, look, rows, has_seerr),
         Tab::Colors => colors(ui, look),
     });
     if (look.accent, look.background, look.oled) != (before.accent, before.background, before.oled) {
@@ -74,25 +74,31 @@ pub fn panel(ui: &mut Ui, look: &mut Look, rows: &[(String, String)]) {
     }
 }
 
-fn layout(ui: &mut Ui, look: &mut Look, rows: &[(String, String)]) {
+fn layout(ui: &mut Ui, look: &mut Look, rows: &[(String, String)], has_seerr: bool) {
     group(ui, "At the top", |ui| {
         let options =
             [(Banner::Suggestion, "Suggestion"), (Banner::Continue, "Continue watching"), (Banner::Off, "Nothing")];
         tiles(ui, 66.0, &options, look.banner, |ui, rect, option| draw_banner(ui, rect, *option), |b| look.banner = b);
         if look.banner == Banner::Suggestion {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Go on to the next one by itself").font(font(13.5, Weight::Regular)));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    switch(ui, &mut look.banner_turns, "Go on to the next one by itself");
-                });
-            });
+            option(ui, &mut look.banner_turns, "Go on to the next one by itself");
         }
     });
     group(ui, "Poster size", |ui| {
         let options = [(CardSize::Small, "Small"), (CardSize::Medium, "Medium"), (CardSize::Large, "Large")];
         tiles(ui, 58.0, &options, look.card_size, |ui, rect, option| draw_posters(ui, rect, *option), |s| look.card_size = s);
     });
+    // Only titles from Seerr have one.
+    if has_seerr {
+        group(ui, "Titles to request", |ui| option(ui, &mut look.glances, "Show a preview when the mouse rests on one"));
+    }
     group(ui, "Rows", |ui| arrange_rows(ui, look, rows));
+}
+
+fn option(ui: &mut Ui, on: &mut bool, text: &str) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(text).font(font(13.5, Weight::Regular)));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| switch(ui, on, text));
+    });
 }
 
 fn colors(ui: &mut Ui, look: &mut Look) {

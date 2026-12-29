@@ -300,6 +300,7 @@ impl Home {
         let at = egui::Rect::from_min_size(corner + vec2(-size.x - 24.0, 18.0), size);
         let text = icon_text(icon::PALETTE, "Customize", 14.0, Weight::Medium);
         let button = ui.put(at, egui::Button::new(text).fill(theme::surface()).corner_radius(19));
+        let has_seerr = cx.settings.has_seerr();
         let look = &mut cx.settings.look;
         let before = look.clone();
         egui::Popup::menu(&button)
@@ -308,7 +309,7 @@ impl Home {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 couch::stays_open(ui.ctx());
-                look::panel(ui, look, rows);
+                look::panel(ui, look, rows, has_seerr);
             });
         self.unsaved |= *look != before;
         // Picking a colour changes it many times a second.
