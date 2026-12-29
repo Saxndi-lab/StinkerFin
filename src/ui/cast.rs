@@ -78,7 +78,7 @@ fn device_row(ui: &mut Ui, device: &Device, on: bool) -> bool {
     let response = ui.interact(rect, ui.scope_id().with(&device.id), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &device.name));
     let lit = response.hovered() || response.has_focus();
-    ui.painter().rect_filled(rect, 12.0, if lit { theme::surface_hover() } else { theme::surface() });
+    theme::card(ui, rect, 12.0, lit);
     let glyph = if device.is_chromecast() { icon::SCREENCAST } else { icon::DEVICES };
     let color = if on { theme::accent() } else { theme::TEXT };
     let center = pos2(rect.min.x + 32.0, rect.center().y);

@@ -111,7 +111,7 @@ fn group_row(ui: &mut Ui, group: &Group) -> bool {
     let label = format!("Join {}", group.group_name);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     let lit = response.hovered() || response.has_focus();
-    ui.painter().rect_filled(rect, 12.0, if lit { theme::surface_hover() } else { theme::surface() });
+    theme::card(ui, rect, 12.0, lit);
     let center = pos2(rect.min.x + 32.0, rect.center().y);
     ui.painter().text(center, egui::Align2::CENTER_CENTER, icon::USERS_THREE, icon_font(24.0, false), theme::TEXT);
     let (x, width) = (rect.min.x + 62.0, rect.width() - 140.0);
@@ -134,6 +134,7 @@ fn in_group(ui: &mut Ui, cx: &mut Cx, sync: &SyncPlay, group: &Group) {
         .inner_margin(egui::Margin::same(22))
         .corner_radius(14)
         .fill(theme::surface())
+        .stroke(theme::outline())
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(egui::RichText::new(&group.group_name).font(font(20.0, Weight::Bold)));

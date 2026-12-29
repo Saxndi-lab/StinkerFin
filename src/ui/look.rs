@@ -105,13 +105,26 @@ pub fn panel(ui: &mut Ui, look: &mut Look, rows: &[(String, String)]) {
                 (Background::Ocean, "Ocean"),
             ],
         );
+        let was_oled = look.oled && look.background == Background::Black;
+        let mut oled = was_oled;
+        ui.horizontal(|ui| {
+            switch(ui, &mut oled, "Deep black for OLED screens");
+            ui.add_space(4.0);
+            ui.label("Deep black for OLED screens");
+        });
+        if oled != was_oled {
+            look.oled = oled;
+            if oled {
+                look.background = Background::Black;
+            }
+        }
 
         ui.add_space(6.0);
         if ui.button(icon_text(icon::ARROW_COUNTER_CLOCKWISE, "Reset", 14.0, Weight::Medium)).clicked() {
             *look = Look::default();
         }
     });
-    if (look.accent, look.background) != (before.accent, before.background) {
+    if (look.accent, look.background, look.oled) != (before.accent, before.background, before.oled) {
         theme::apply(ui.ctx(), look);
     }
 }

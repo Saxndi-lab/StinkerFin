@@ -401,7 +401,7 @@ impl Player {
         let note = if slow { "Too much for the graphics card".into() } else { note.join("  ·  ") };
 
         let area = rect(size.x - 28.0 * k - 270.0 * k, 28.0 * k, 270.0 * k, if note.is_empty() { 64.0 } else { 92.0 } * k);
-        c.rect(area, 12.0 * k, PANEL, 0.82);
+        c.rect(area, 12.0 * k, theme::panel_hex(), 0.82);
         let line = |c: &mut Canvas, y: f32, label: &str, value: &str, colour: u32| {
             let y = area.min.y + y * k;
             c.text(pos2(area.min.x + 16.0 * k, y), Align::Left, 14.0 * k, false, WHITE, 0.65, label);

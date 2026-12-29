@@ -39,6 +39,18 @@ pub struct Login {
     error: Option<String>,
     focus_next: bool,
     focus_password: bool,
+    /// The user and the server of each account that is signed in already.
+    accounts: Vec<(String, String)>,
+    /// Who is in use while an account is added.
+    back_to: Option<String>,
+}
+
+/// How the page ends.
+pub enum Entry {
+    New(Session),
+    /// One of the accounts that are signed in already.
+    Known(usize),
+    Back,
 }
 
 impl Login {
@@ -56,7 +68,21 @@ impl Login {
             error: None,
             focus_next: true,
             focus_password: false,
+            accounts: vec![],
+            back_to: None,
         }
+    }
+
+    /// Offers these accounts, by their user and server.
+    pub fn with_accounts(mut self, accounts: Vec<(String, String)>) -> Self {
+        self.accounts = accounts;
+        self
+    }
+
+    /// Lets the user go back to the account in use.
+    pub fn with_way_back(mut self, user: String) -> Self {
+        self.back_to = Some(user);
+        self
     }
 
     pub fn with_error(mut self, error: String) -> Self {
@@ -75,8 +101,8 @@ impl Login {
         self.probe.reload(ctx, move || Client::probe(&address, &device));
     }
 
-    /// Draws the page and returns the session once signed in.
-    pub fn ui(&mut self, ui: &mut Ui) -> Option<Session> {
+    /// Draws the page and returns what to go on with.
+    pub fn ui(&mut self, ui: &mut Ui) -> Option<Entry> {
         if self.discovered.is_idle() {
             self.discovered.reload(ui.ctx(), || Ok(discover()));
         }
@@ -108,30 +134,60 @@ impl Login {
             }
         }
         if let (Some(a), Some((base, info))) = (auth, &self.server) {
-            return Some(Session::new(base, &info.server_name, &a.user.id, &a.user.name, &a.access_token));
+            let (server, user) = (&info.server_name, &a.user);
+            return Some(Entry::New(Session::new(&self.device_id, base, server, &user.id, &user.name, &a.access_token)));
         }
 
         let area = ui.max_rect();
         let glow = egui::Color32::from_rgb(38, 26, 78);
         gradient(ui, area, [glow, theme::bg(), theme::bg(), theme::bg()]);
-        let height = if self.server.is_some() { 560.0 } else { 420.0 };
+        let more = self.accounts.len() as f32 * 50.0;
+        let height = if self.server.is_some() { 560.0 } else { 420.0 + more };
+        let mut entry = None;
         ui.add_space(((area.height() - height) / 2.0).max(16.0));
         ui.vertical_centered(|ui| {
             ui.label(RichText::new(icon::PLAY_CIRCLE).font(theme::icon_font(52.0, true)).color(theme::accent()));
             ui.label(RichText::new(APP_NAME).font(font(30.0, Weight::Bold)));
             ui.add_space(10.0);
-            egui::Frame::new().fill(theme::sidebar()).corner_radius(16).inner_margin(28).show(ui, |ui| {
+            egui::Frame::new().fill(theme::sidebar()).stroke(theme::outline()).corner_radius(16).inner_margin(28).show(ui, |ui| {
                 ui.set_width(360.0);
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    if self.server.is_some() { self.sign_in(ui) } else { self.pick_server(ui) }
+                    if self.server.is_some() {
+                        self.sign_in(ui);
+                    } else {
+                        entry = self.known_accounts(ui);
+                        self.pick_server(ui);
+                    }
                     if let Some(e) = &self.error {
                         ui.add_space(4.0);
                         ui.colored_label(theme::DANGER, e);
                     }
+                    if let Some(user) = &self.back_to {
+                        ui.add_space(4.0);
+                        if ui.link(format!("Back to {user}")).clicked() {
+                            entry = Some(Entry::Back);
+                        }
+                    }
                 });
             });
         });
-        None
+        entry
+    }
+
+    fn known_accounts(&self, ui: &mut Ui) -> Option<Entry> {
+        if self.accounts.is_empty() {
+            return None;
+        }
+        let mut entry = None;
+        ui.label(RichText::new("Continue as").font(font(17.0, Weight::SemiBold)));
+        for (n, (user, server)) in self.accounts.iter().enumerate() {
+            let text = icon_text(icon::USER, &format!("{user}  ·  {server}"), 14.0, Weight::Medium);
+            if ui.add(egui::Button::new(text).min_size(vec2(ui.available_width(), 40.0))).clicked() {
+                entry = Some(Entry::Known(n));
+            }
+        }
+        ui.add_space(10.0);
+        entry
     }
 
     fn field(&mut self, ui: &mut Ui, which: usize, hint: &str) -> bool {

@@ -28,7 +28,6 @@ use crate::ui::theme;
 
 mod rtx_menu;
 
-const PANEL: u32 = 0x14161D;
 const HIDE_AFTER: f64 = 2.8;
 const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 const QUALITIES: [(i64, &str); 7] = [
@@ -1441,7 +1440,7 @@ impl Player {
         if let Some(text) = self.message.as_ref().map(|m| m.0.as_str()).or(note) {
             let width = text.chars().count() as f32 * 8.4 * k + 44.0 * k;
             let area = rect((size.x - width) / 2.0, 84.0 * k, width, 40.0 * k);
-            canvas.rect(area, 20.0 * k, PANEL, 0.9);
+            canvas.rect(area, 20.0 * k, theme::panel_hex(), 0.9);
             canvas.text(area.center(), Align::Center, 15.0 * k, true, WHITE, 1.0, text);
         }
         self.present(canvas.finish(), size);
@@ -1800,7 +1799,7 @@ impl Player {
         let half = label.chars().count() as f32 * 4.0 * k + 14.0 * k;
         let cx = x.clamp(half + 8.0 * k, (w - half - 8.0 * k).max(half + 8.0 * k));
         let pill = Rect::from_center_size(pos2(cx, bar_y - 26.0 * k), vec2(half * 2.0, 26.0 * k));
-        c.rect(pill, 13.0 * k, PANEL, 0.92);
+        c.rect(pill, 13.0 * k, theme::panel_hex(), 0.92);
         c.text(pill.center(), Align::Center, 13.0 * k, true, WHITE, 1.0, &label);
         self.draw_thumb(ctx, t, x, pill.min.y - 8.0 * k, w, k);
     }
@@ -2116,7 +2115,7 @@ impl Player {
         }
         self.menu_scroll = self.menu_scroll.min(max_scroll);
 
-        c.rect(area, 14.0 * k, PANEL, 0.95);
+        c.rect(area, 14.0 * k, theme::panel_hex(), 0.95);
         if rows.is_empty() {
             let text = match menu {
                 Menu::Devices if self.devices.is_loading() => "Looking for devices…",
@@ -2299,7 +2298,7 @@ impl Player {
             ("Dropped", format!("{} frames", if s.dropped.is_empty() { "0" } else { &s.dropped })),
         ];
         let area = rect(28.0 * k, 92.0 * k, 470.0 * k, (lines.len() as f32 * 23.0 + 24.0) * k);
-        c.rect(area, 14.0 * k, PANEL, 0.9);
+        c.rect(area, 14.0 * k, theme::panel_hex(), 0.9);
         for (n, (name, value)) in lines.iter().enumerate() {
             let y = area.min.y + (24.0 + n as f32 * 23.0) * k;
             c.text(pos2(area.min.x + 18.0 * k, y), Align::Left, 13.0 * k, false, WHITE, 0.55, name);

@@ -55,6 +55,11 @@ pub enum Action {
     CheckForUpdate,
     InstallUpdate,
     SignOut,
+    /// Sign in with one more account.
+    AddAccount,
+    /// Go on with another account, or take it off the list, by its place there.
+    UseAccount(usize),
+    ForgetAccount(usize),
 }
 
 /// Shared by all pages while they draw.

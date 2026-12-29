@@ -150,7 +150,7 @@ impl OnThisPc {
         };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
         let lit = response.hovered() || response.has_focus();
-        ui.painter().rect_filled(rect, 12.0, if lit { theme::surface_hover() } else { theme::surface() });
+        theme::card(ui, rect, 12.0, lit);
         let art = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(128.0, 72.0));
         cover_image(ui, cx, art, item.landscape().as_ref(), 8, placeholder_icon(item));
         if ready && lit {

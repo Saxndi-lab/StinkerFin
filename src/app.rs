@@ -9,7 +9,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::api::{Client, unreachable, Item, TrackChoice};
 use crate::cast::{self, Cast};
-use crate::config::Config;
+use crate::config::{Config, Session};
 use crate::couch::{self, Couch};
 use crate::discord::Discord;
 use crate::images::Images;
@@ -23,7 +23,7 @@ use crate::ui::browse::{Home, Library, Search};
 use crate::ui::cast::{Ask, Bar, Devices};
 use crate::ui::detail::Detail;
 use crate::ui::downloads::Downloads;
-use crate::ui::login::Login;
+use crate::ui::login::{Entry, Login};
 use crate::ui::offline::OnThisPc;
 use crate::ui::person::Person;
 use crate::ui::requests::{Requests, TitlePage};
@@ -84,8 +84,20 @@ pub struct App {
     updates: Updater,
     couch: Couch,
     window: i64,
+    /// The colour that the title bar has now, if not the usual one.
+    title_bar: Option<u32>,
     toast: Option<(String, f64)>,
     game_hdr: Load<GameHdr>,
+}
+
+/// The page to sign in on, with the accounts that still are.
+fn login(config: &Config) -> Login {
+    Login::new(&config.next_device()).with_accounts(accounts(config))
+}
+
+/// The user and the server of each account that isn't in use.
+fn accounts(config: &Config) -> Vec<(String, String)> {
+    config.others.iter().map(|s| (s.user_name.clone(), s.server_name.clone())).collect()
 }
 
 fn native_window(cc: &eframe::CreationContext<'_>) -> i64 {
@@ -95,6 +107,20 @@ fn native_window(cc: &eframe::CreationContext<'_>) -> i64 {
         Ok(RawWindowHandle::Xcb(h)) => h.window.get() as i64,
         _ => 0,
     }
+}
+
+/// Gives the title bar a colour, or the usual one. Windows 10 doesn't know this and ignores it.
+fn colour_title_bar(window: i64, colour: Option<u32>) {
+    #[cfg(windows)]
+    // SAFETY: the value has the size that is passed along, and a wrong window only fails.
+    unsafe {
+        use windows_sys::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DwmSetWindowAttribute};
+        // Windows wants blue first.
+        let colour = colour.map_or(DWMWA_COLOR_DEFAULT, |c| (c & 0xFF) << 16 | c & 0xFF00 | c >> 16);
+        DwmSetWindowAttribute(window as _, DWMWA_CAPTION_COLOR as u32, (&raw const colour).cast(), 4);
+    }
+    #[cfg(not(windows))]
+    let _ = (window, colour);
 }
 
 impl SignedIn {
@@ -202,7 +228,7 @@ impl App {
         let discord = Discord::new(move || repaint.request_repaint());
         discord.configure(config.settings.discord);
         let mut app = Self {
-            screen: Screen::Login(Box::new(Login::new(&config.device_id))),
+            screen: Screen::Login(Box::new(login(&config))),
             config,
             images: Images::new(ctx),
             player: None,
@@ -214,6 +240,7 @@ impl App {
             updates: Updater::default(),
             couch: Couch::new(ctx),
             window: native_window(cc),
+            title_bar: None,
             toast: None,
             game_hdr: Load::default(),
         };
@@ -231,7 +258,7 @@ impl App {
         if let Some(s) = &self.config.session
             && let Some(token) = s.token()
         {
-            let client = Client::new(&s.server, &self.config.device_id).with_session(&s.user_id, &token);
+            let client = Client::new(&s.server, self.config.device(s)).with_session(&s.user_id, &token);
             let folder = &self.config.settings.download_folder;
             let main = SignedIn::new(ctx, client, s.user_name.clone(), s.server_name.clone(), folder);
             self.screen = Screen::Main(Box::new(main));
@@ -250,23 +277,45 @@ impl App {
         }
     }
 
-    fn sign_out(&mut self, tell_server: bool) {
+    /// Ends everything that belongs to the account in use, which stays signed in.
+    fn leave_account(&mut self) {
         if let Screen::Main(main) = &self.screen {
             main.offline.close();
-            if tell_server {
-                let client = main.client.clone();
-                tasks::spawn(move || {
-                    let _ = client.logout();
-                });
-            }
         }
-        self.config.session = None;
         self.cast = None;
         self.leave_group();
         self.seerr = Load::default();
-        self.config.save();
         self.images.clear();
-        self.screen = Screen::Login(Box::new(Login::new(&self.config.device_id)));
+        self.screen = Screen::Login(Box::new(login(&self.config)));
+    }
+
+    fn sign_out(&mut self, tell_server: bool) {
+        self.leave_account();
+        let session = self.config.forget_session();
+        self.config.save();
+        if let Some(session) = session.filter(|_| tell_server) {
+            self.end_sign_in(&session);
+        }
+        self.screen = Screen::Login(Box::new(login(&self.config)));
+    }
+
+    /// Tells the server that a sign-in isn't needed any more.
+    fn end_sign_in(&self, session: &Session) {
+        let Some(token) = session.token() else { return };
+        let device = self.config.device(session);
+        let client = Client::new(&session.server, device).with_session(&session.user_id, &token);
+        tasks::spawn(move || {
+            let _ = client.logout();
+        });
+    }
+
+    fn use_account(&mut self, ctx: &egui::Context, session: Session) {
+        self.leave_account();
+        if let Some(old) = self.config.use_session(session) {
+            self.end_sign_in(&old);
+        }
+        self.config.save();
+        self.resume_session(ctx);
     }
 
     fn play(&mut self, ctx: &egui::Context, item: Item, start: Option<f64>, choice: TrackChoice) {
@@ -377,6 +426,24 @@ impl App {
             Action::ConnectSeerr => self.connect_seerr(ctx),
             Action::ForgetSeerr => self.seerr = Load::default(),
             Action::SignOut => self.sign_out(true),
+            Action::AddAccount => {
+                let user = main.user.clone();
+                self.leave_account();
+                let login = Login::new(&self.config.next_device()).with_way_back(user);
+                self.screen = Screen::Login(Box::new(login));
+            }
+            Action::UseAccount(n) => {
+                if let Some(session) = self.config.others.get(n).cloned() {
+                    self.use_account(ctx, session);
+                }
+            }
+            Action::ForgetAccount(n) => {
+                if n < self.config.others.len() {
+                    let session = self.config.others.remove(n);
+                    self.config.save();
+                    self.end_sign_in(&session);
+                }
+            }
         }
     }
 
@@ -395,7 +462,7 @@ impl App {
                 main.home.load_latest(&ctx, &main.client, &views);
             } else if main.views.error.as_deref().is_some_and(|e| e.contains("rejected the sign-in")) {
                 self.sign_out(false);
-                let login = Login::new(&self.config.device_id);
+                let login = login(&self.config);
                 self.screen = Screen::Login(Box::new(login.with_error("Your sign-in expired. Sign in again.".into())));
                 return;
             }
@@ -441,6 +508,7 @@ impl App {
 
         let (update, leave) = sidebar(ui, main, self.config.settings.has_seerr(), &self.updates, self.couch.on);
 
+        let others = accounts(&self.config);
         let mut cx = Cx {
             client: &main.client,
             offline: &main.offline,
@@ -474,7 +542,7 @@ impl App {
                 Page::OnThisPc(p) => p.ui(ui, &mut cx),
                 Page::Devices(p) => p.ui(ui, &mut cx, self.cast.as_ref()),
                 Page::Groups(p) => p.ui(ui, &mut cx, &main.user, self.sync.as_ref()),
-                Page::Settings => settings::ui(ui, &mut cx, &main.user, &main.server),
+                Page::Settings => settings::ui(ui, &mut cx, &main.user, &main.server, &others),
             });
             if has_back {
                 let at = Rect::from_min_size(area.min + vec2(24.0, 18.0), vec2(40.0, 40.0));
@@ -820,10 +888,15 @@ impl eframe::App for App {
         }
         match &mut self.screen {
             Screen::Login(login) => {
-                if let Some(session) = login.ui(ui) {
-                    self.config.session = Some(session);
-                    self.config.save();
-                    self.resume_session(&ctx);
+                match login.ui(ui) {
+                    Some(Entry::New(session)) => self.use_account(&ctx, session),
+                    Some(Entry::Known(n)) => {
+                        if let Some(session) = self.config.others.get(n).cloned() {
+                            self.use_account(&ctx, session);
+                        }
+                    }
+                    Some(Entry::Back) => self.resume_session(&ctx),
+                    None => {}
                 }
             }
             Screen::Main(_) => self.main_ui(ui),
@@ -836,6 +909,10 @@ impl eframe::App for App {
             if let Some(news) = news {
                 self.show_toast(&ctx, news);
             }
+        }
+        if self.title_bar != theme::title_bar() {
+            self.title_bar = theme::title_bar();
+            colour_title_bar(self.window, self.title_bar);
         }
         self.draw_toast(&ctx);
         self.couch.end(&ctx);

@@ -93,7 +93,7 @@ fn row(ui: &mut Ui, cx: &mut Cx, w: &Wanted) {
     let response = ui.interact(rect, ui.scope_id().with("row"), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, w.title.name()));
     let lit = response.hovered() || response.has_focus();
-    ui.painter().rect_filled(rect, 12.0, if lit { theme::surface_hover() } else { theme::surface() });
+    theme::card(ui, rect, 12.0, lit);
     let poster = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(56.0, 84.0));
     let glyph = if w.title.media_type == Kind::Tv { icon::TELEVISION } else { icon::FILM_SLATE };
     cover_image(ui, cx, poster, w.title.poster().as_ref(), 6, glyph);

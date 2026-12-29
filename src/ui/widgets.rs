@@ -91,7 +91,7 @@ pub fn cover_image(ui: &Ui, cx: &mut Cx, rect: Rect, image: Option<&ImageRef>, r
     let loaded = image.and_then(|i| cx.images.get(ui.ctx(), cx.client, i, rect.width() * ppp));
     let alpha = loaded.as_ref().map_or(0.0, |l| l.1);
     if alpha < 1.0 {
-        ui.painter().rect_filled(rect, CornerRadius::same(radius), theme::surface());
+        theme::card(ui, rect, radius as f32, false);
         if image.is_none() {
             let size = (rect.height() * 0.28).min(48.0);
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(size, false), theme::line());
@@ -375,7 +375,7 @@ pub fn skeleton_row(ui: &mut Ui, title: &str, shape: CardShape, size: CardSize) 
             let w = shape.row_width(size);
             let (r, _) = ui.allocate_exact_size(vec2(w, w / shape.aspect() + CARD_TEXT), Sense::hover());
             let art = Rect::from_min_size(r.min, vec2(w, w / shape.aspect()));
-            ui.painter().rect_filled(art, RADIUS, theme::surface());
+            theme::card(ui, art, RADIUS as f32, false);
         }
     });
 }
@@ -394,7 +394,7 @@ fn round_button(ui: &mut Ui, glyph: &str, label: &str, size: f32, on: bool, sens
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.has_focus(), 0.1);
     let bg = theme::surface().lerp_to_gamma(theme::surface_hover(), hover);
-    ui.painter().circle_filled(rect.center(), size / 2.0, bg);
+    ui.painter().circle(rect.center(), size / 2.0, bg, theme::outline());
     let color = if on { theme::accent() } else { theme::TEXT };
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(size * 0.48, on), color);
     response.on_hover_text(label).on_hover_cursor(CursorIcon::PointingHand)
@@ -437,6 +437,7 @@ pub fn primary_button(ui: &mut Ui, glyph: &str, text: &str) -> Response {
 pub fn pill(ui: &mut Ui, text: &str) {
     egui::Frame::new()
         .fill(theme::surface())
+        .stroke(theme::outline())
         .corner_radius(6)
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
@@ -485,7 +486,7 @@ fn linked(ui: &Ui, pill: Response, hint: &str, url: Option<&str>) {
 
 /// A score with the name of the site it comes from.
 fn score_pill(ui: &mut Ui, site: &str, score: &str, color: Color32) -> egui::Response {
-    let frame = egui::Frame::new().fill(theme::surface()).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 5));
+    let frame = egui::Frame::new().fill(theme::surface()).stroke(theme::outline()).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 5));
     let inner = frame.show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 7.0;
         let label = |text: &str, color| {

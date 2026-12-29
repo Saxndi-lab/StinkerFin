@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, Visuals, vec2};
 
-use crate::config::Look;
+use crate::config::{Background, Look};
 
 pub const TEXT: Color32 = Color32::from_rgb(238, 239, 245);
 pub const MUTED: Color32 = Color32::from_rgb(154, 158, 176);
@@ -33,13 +33,16 @@ const fn shades(c: [[u8; 3]; 6]) -> Shades {
     }
 }
 
-/// In the order of `Background`.
-static SHADES: [Shades; 4] = [
+/// In the order of `Background`, and then black for OLED screens, where nothing but what
+/// is pointed at is lighter than black. Lines keep things apart there.
+static SHADES: [Shades; 5] = [
     shades([[12, 13, 18], [16, 18, 25], [25, 27, 37], [36, 39, 53], [38, 41, 55], [19, 21, 29]]),
     shades([[0, 0, 0], [8, 8, 10], [20, 20, 24], [33, 33, 39], [38, 38, 45], [14, 14, 17]]),
     shades([[22, 22, 24], [27, 27, 30], [36, 36, 40], [49, 49, 54], [54, 54, 60], [30, 30, 33]]),
     shades([[9, 16, 26], [12, 21, 34], [19, 32, 49], [28, 45, 67], [33, 51, 74], [14, 25, 39]]),
+    shades([[0, 0, 0], [0, 0, 0], [0, 0, 0], [30, 30, 35], [46, 46, 53], [0, 0, 0]]),
 ];
+const OLED: usize = 4;
 static BACKGROUND: AtomicUsize = AtomicUsize::new(0);
 static ACCENT: AtomicU32 = AtomicU32::new(0x9D7BFF);
 static ACCENT_DEEP: AtomicU32 = AtomicU32::new(0x7652E2);
@@ -66,6 +69,31 @@ pub fn surface_hover() -> Color32 {
 
 pub fn line() -> Color32 {
     current().line
+}
+
+fn is_oled() -> bool {
+    BACKGROUND.load(Relaxed) == OLED
+}
+
+/// Around whatever has the colour of `surface`, where that is no different from the page.
+pub fn outline() -> Stroke {
+    if is_oled() { Stroke::new(1.0, line()) } else { Stroke::NONE }
+}
+
+/// Fills the area of an entry in a list, lighter while it is pointed at.
+pub fn card(ui: &egui::Ui, rect: egui::Rect, radius: f32, lit: bool) {
+    let fill = if lit { surface_hover() } else { surface() };
+    ui.painter().rect(rect, radius, fill, outline(), egui::StrokeKind::Inside);
+}
+
+/// For the player's menus, as 0xRRGGBB.
+pub fn panel_hex() -> u32 {
+    if is_oled() { 0 } else { 0x14161D }
+}
+
+/// For the title bar of the window as 0xRRGGBB, if it shouldn't look like in other apps.
+pub fn title_bar() -> Option<u32> {
+    is_oled().then_some(0)
 }
 
 pub fn rgb([r, g, b]: [u8; 3]) -> Color32 {
@@ -123,7 +151,8 @@ pub fn apply(ctx: &egui::Context, look: &Look) {
     let (light, deep) = accents(look.accent);
     ACCENT.store(light, Relaxed);
     ACCENT_DEEP.store(deep, Relaxed);
-    BACKGROUND.store(look.background as usize, Relaxed);
+    let oled = look.oled && look.background == Background::Black;
+    BACKGROUND.store(if oled { OLED } else { look.background as usize }, Relaxed);
     ctx.all_styles_mut(style);
 }
 
@@ -203,6 +232,9 @@ fn style(style: &mut egui::Style) {
         w.expansion = 0.0;
         w.bg_stroke = Stroke::NONE;
         w.fg_stroke.color = TEXT;
+    }
+    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.open] {
+        w.bg_stroke = outline();
     }
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, line());
     v.widgets.inactive.weak_bg_fill = surface();

@@ -6,6 +6,10 @@ Removed, and Known limits. Versions before 0.5.0 have no release page of their o
 
 ## 0.5.1 (2026-12-29)
 
+### Added
+- Several accounts and servers. Add them in Settings > Accounts and switch between them without signing in again. Each server keeps its own Seerr settings.
+- "Deep black for OLED screens" under Customize > Background. Pages, panels, menus and the title bar are fully black with it.
+
 ### Changed
 - The Discord status works without an Application ID of your own. Switch on "Show what I'm watching" in Settings > Discord, and that's it.
 

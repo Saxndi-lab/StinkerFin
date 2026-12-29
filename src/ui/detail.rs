@@ -497,7 +497,7 @@ fn list_row(ui: &mut Ui, id: &str, height: f32) -> (egui::Id, Rect, egui::Respon
     let id = ui.scope_id().with(id);
     let response = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     if response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, 12.0, theme::surface());
+        theme::card(ui, rect, 12.0, false);
     }
     (id, rect, response)
 }

@@ -7,7 +7,8 @@ use crate::couch;
 use crate::discord::Status;
 use crate::rtx::{self, GameHdr};
 
-pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str) {
+/// `others` has the user and the server of each account that isn't in use.
+pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str, others: &[(String, String)]) {
     let before = cx.settings.clone();
     ScrollArea::vertical().id_salt("settings").auto_shrink(false).show(ui, |ui| {
         egui::Frame::new().inner_margin(egui::Margin::symmetric(PAGE_MARGIN as i8, 24)).show(ui, |ui| {
@@ -88,12 +89,29 @@ pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str) {
                 ui.add_space(4.0);
             });
             section(ui, "Updates", |ui| updates(ui, cx));
-            section(ui, "Account", |ui| {
-                setting(ui, user, server, |ui| {
+            section(ui, "Accounts", |ui| {
+                setting(ui, user, &format!("{server}  ·  In use"), |ui| {
                     if ui.button("Sign out").clicked() {
                         cx.actions.push(Action::SignOut);
                     }
                 });
+                for (n, (user, server)) in others.iter().enumerate() {
+                    ui.push_id(n, |ui| {
+                        setting(ui, user, server, |ui| {
+                            if ui.button("Remove").clicked() {
+                                cx.actions.push(Action::ForgetAccount(n));
+                            }
+                            if ui.button("Switch").clicked() {
+                                cx.actions.push(Action::UseAccount(n));
+                            }
+                        });
+                    });
+                }
+                ui.add_space(4.0);
+                if ui.button("Add account or server").clicked() {
+                    cx.actions.push(Action::AddAccount);
+                }
+                ui.add_space(6.0);
             });
             let about = format!("{} {}  ·  Video by mpv and FFmpeg", crate::APP_NAME, env!("CARGO_PKG_VERSION"));
             ui.label(egui::RichText::new(about).small().color(theme::MUTED));
@@ -224,7 +242,7 @@ fn discord(ui: &mut Ui, cx: &mut Cx) {
 
 fn section(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
     section_title(ui, title);
-    egui::Frame::new().fill(theme::surface()).corner_radius(12).inner_margin(egui::Margin::symmetric(20, 12)).show(
+    egui::Frame::new().fill(theme::surface()).stroke(theme::outline()).corner_radius(12).inner_margin(egui::Margin::symmetric(20, 12)).show(
         ui,
         |ui| {
             ui.set_width(ui.available_width());

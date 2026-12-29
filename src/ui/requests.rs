@@ -440,7 +440,7 @@ impl TitlePage {
             let on = chosen.contains(&s.season_number);
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, open, on, &s.name));
             let lit = open && (response.hovered() || response.has_focus());
-            ui.painter().rect_filled(rect, 10.0, if lit { theme::surface_hover() } else { theme::surface() });
+            theme::card(ui, rect, 10.0, lit);
             let y = rect.center().y;
             let (glyph, color) = match (open, on) {
                 (true, true) => (icon::CHECK_SQUARE, theme::accent()),

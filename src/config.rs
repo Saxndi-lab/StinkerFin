@@ -51,6 +51,8 @@ pub struct Look {
     pub card_size: CardSize,
     pub accent: [u8; 3],
     pub background: Background,
+    /// Makes `Background::Black` black all over, for screens whose black pixels are off.
+    pub oled: bool,
 }
 
 impl Default for Look {
@@ -61,6 +63,7 @@ impl Default for Look {
             card_size: CardSize::default(),
             accent: [157, 123, 255],
             background: Background::default(),
+            oled: false,
         }
     }
 }
@@ -163,16 +166,26 @@ pub struct Session {
     pub user_name: String,
     /// The access token, encrypted for the current Windows user.
     token: String,
+    /// Which device the server knows this sign-in by, if it isn't the one in `Config`.
+    device_id: String,
 }
 
 impl Session {
-    pub fn new(server: &str, server_name: &str, user_id: &str, user_name: &str, token: &str) -> Self {
+    pub fn new(
+        device_id: &str,
+        server: &str,
+        server_name: &str,
+        user_id: &str,
+        user_name: &str,
+        token: &str,
+    ) -> Self {
         Self {
             server: server.into(),
             server_name: server_name.into(),
             user_id: user_id.into(),
             user_name: user_name.into(),
             token: to_hex(&secret::protect(token.as_bytes()).unwrap_or_default()),
+            device_id: device_id.into(),
         }
     }
 
@@ -180,6 +193,21 @@ impl Session {
         let plain = secret::unprotect(&from_hex(&self.token)?)?;
         String::from_utf8(plain).ok().filter(|t| !t.is_empty())
     }
+
+    /// Whether both are the same user of the same server.
+    fn is(&self, other: &Self) -> bool {
+        self.server == other.server && self.user_id == other.user_id
+    }
+}
+
+/// The Seerr server that goes with a Jellyfin server, while another one is in use.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct KeptSeerr {
+    server: String,
+    address: String,
+    #[serde(with = "secret_text")]
+    key: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -187,7 +215,11 @@ impl Session {
 pub struct Config {
     pub device_id: String,
     pub settings: Settings,
+    /// The account in use.
     pub session: Option<Session>,
+    /// More accounts, on this or other servers, that stay signed in.
+    pub others: Vec<Session>,
+    seerrs: Vec<KeptSeerr>,
 }
 
 pub fn data_dir() -> PathBuf {
@@ -225,6 +257,52 @@ impl Config {
             });
         }
         serde_json::from_value(all).unwrap_or_default()
+    }
+
+    /// The device a session belongs to. Added accounts have their own, because servers may
+    /// only keep one sign-in for each device.
+    pub fn device<'a>(&'a self, session: &'a Session) -> &'a str {
+        if session.device_id.is_empty() { &self.device_id } else { &session.device_id }
+    }
+
+    /// For the next account that signs in.
+    pub fn next_device(&self) -> String {
+        if self.session.is_none() && self.others.is_empty() { self.device_id.clone() } else { random_id() }
+    }
+
+    /// Makes `session` the one in use and keeps the one before it. Returns an earlier sign-in
+    /// of the same account, which isn't needed any more.
+    pub fn use_session(&mut self, session: Session) -> Option<Session> {
+        if let Some(before) = self.session.take() {
+            if before.server != session.server {
+                self.keep_seerr(&before.server);
+            }
+            self.others.push(before);
+        }
+        if let Some(n) = self.seerrs.iter().position(|s| s.server == session.server) {
+            let kept = self.seerrs.remove(n);
+            (self.settings.seerr_address, self.settings.seerr_key) = (kept.address, kept.key);
+        }
+        let same = self.others.iter().position(|s| s.is(&session));
+        let old = same.map(|n| self.others.remove(n)).filter(|old| old.token != session.token);
+        self.session = Some(session);
+        old
+    }
+
+    /// Takes the account in use off the list.
+    pub fn forget_session(&mut self) -> Option<Session> {
+        let session = self.session.take()?;
+        if !self.others.is_empty() {
+            self.keep_seerr(&session.server);
+        }
+        Some(session)
+    }
+
+    fn keep_seerr(&mut self, server: &str) {
+        let s = &mut self.settings;
+        let (address, key) = (std::mem::take(&mut s.seerr_address), std::mem::take(&mut s.seerr_key));
+        self.seerrs.retain(|s| s.server != server);
+        self.seerrs.push(KeptSeerr { server: server.into(), address, key });
     }
 
     pub fn save(&self) {
@@ -362,8 +440,43 @@ mod tests {
 
     #[test]
     fn session_token_round_trips() {
-        let s = Session::new("http://x", "X", "u", "me", "secret-token");
+        let s = Session::new("d", "http://x", "X", "u", "me", "secret-token");
         assert_eq!(s.token().as_deref(), Some("secret-token"));
+    }
+
+    #[test]
+    fn accounts_take_turns() {
+        let of = |server: &str, user: &str, token: &str| Session::new(token, server, server, user, user, token);
+        let names = |c: &Config| -> Vec<String> { c.others.iter().map(|s| s.user_id.clone()).collect() };
+        let mut c = Config { device_id: "first".into(), ..Default::default() };
+        assert_eq!(c.next_device(), "first");
+        assert!(c.use_session(of("home", "ann", "1")).is_none());
+        assert_ne!(c.next_device(), "first");
+        (c.settings.seerr_address, c.settings.seerr_key) = ("seerr".into(), "key".into());
+        // Another user of the same server shares its Seerr, another server doesn't.
+        assert!(c.use_session(of("home", "ben", "2")).is_none());
+        assert_eq!((names(&c), c.settings.seerr_address.as_str()), (vec!["ann".into()], "seerr"));
+        assert!(c.use_session(of("away", "ben", "3")).is_none());
+        assert_eq!((names(&c).len(), c.settings.has_seerr()), (2, false));
+        // Back again, also after a restart.
+        let mut c = Config::read(&serde_json::to_vec(&c).unwrap());
+        let ben = c.others[1].clone();
+        assert!(c.use_session(ben).is_none());
+        assert_eq!((c.settings.seerr_address.as_str(), c.settings.seerr_key.as_str()), ("seerr", "key"));
+        assert_eq!(c.session.as_ref().unwrap().token().as_deref(), Some("2"));
+        // The Seerr of the first server also waits for its other user, and survives signing out.
+        assert!(c.use_session(of("away", "ben", "3")).is_none());
+        let ann = c.others.iter().find(|s| s.user_id == "ann").unwrap().clone();
+        assert!(c.use_session(ann.clone()).is_none());
+        assert_eq!(c.settings.seerr_address, "seerr");
+        assert_eq!(c.forget_session().unwrap().user_id, "ann");
+        assert!(!c.settings.has_seerr());
+        assert!(c.use_session(ann).is_none());
+        assert_eq!(c.settings.seerr_address, "seerr");
+        // Signing in once more replaces the earlier sign-in.
+        assert_eq!(c.use_session(of("home", "ann", "4")).unwrap().token().as_deref(), Some("1"));
+        assert_eq!(c.use_session(of("home", "ann", "5")).unwrap().token().as_deref(), Some("4"));
+        assert_eq!((names(&c).len(), c.settings.seerr_address.as_str()), (2, "seerr"));
     }
 
     #[test]
