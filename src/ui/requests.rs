@@ -8,8 +8,8 @@ use egui_phosphor::regular as icon;
 use super::browse::SearchBox;
 use super::theme::{self, Weight, font, icon_font};
 use super::widgets::{
-    CARD_TEXT, CardShape, PAGE_MARGIN, cover_image, error_notice, gradient, icon_text, notice, pill, primary_button,
-    row, score_pills, section_title, text_block,
+    CARD_TEXT, CardShape, PAGE_MARGIN, cover_image, cover_image_from_top, error_notice, gradient, icon_text, notice, pill, primary_button,
+    row, score_pills, segments, section_title, text_block,
 };
 use super::{Action, Cx};
 use crate::api::Item;
@@ -87,6 +87,23 @@ pub fn title_row(ui: &mut Ui, cx: &mut Cx, heading: &str, titles: &[Title]) {
     });
 }
 
+/// Posters on as many lines as they need.
+fn title_grid(ui: &mut Ui, cx: &mut Cx, titles: &[Title]) {
+    let width = CardShape::Poster.row_width(cx.settings.look.card_size);
+    let room = ui.available_width() - 2.0 * PAGE_MARGIN;
+    let columns = ((room + COLUMN_GAP) / (width + COLUMN_GAP)).floor().max(1.0) as usize;
+    for line in titles.chunks(columns) {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(PAGE_MARGIN);
+            for t in line {
+                ui.push_id((t.id, t.media_type == Kind::Tv), |ui| title_card(ui, cx, t, width));
+                ui.add_space(COLUMN_GAP);
+            }
+        });
+    }
+}
+
 /// Says why there is no connection to Seerr.
 pub fn no_seerr(ui: &mut Ui, cx: &mut Cx) {
     match &cx.seerr.error {
@@ -100,8 +117,16 @@ pub fn no_seerr(ui: &mut Ui, cx: &mut Cx) {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Tab {
+    #[default]
+    Mine,
+    Discover,
+}
+
 #[derive(Default)]
 pub struct Requests {
+    tab: Tab,
     search: SearchBox,
     results: List,
     mine: List,
@@ -114,7 +139,7 @@ impl Requests {
     /// Fetches everything again the next time the page is drawn, for new requests.
     pub fn reload(&mut self) {
         let search = std::mem::take(&mut self.search);
-        *self = Self { search, ..Default::default() };
+        *self = Self { tab: self.tab, search, ..Default::default() };
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
@@ -129,46 +154,69 @@ impl Requests {
                 load.reload(&ctx, move || job(&s));
             }
         };
-        start(&mut self.mine, Seerr::my_requests);
-        start(&mut self.trending, Seerr::trending);
-        start(&mut self.movies, |s| s.popular(Kind::Movie));
-        start(&mut self.shows, |s| s.popular(Kind::Tv));
-
         if self.search.ui(ui, "Find a movie or show to request") {
             self.results = Load::default();
         }
         let term = self.search.term().to_owned();
-        if !term.is_empty() && self.results.is_idle() {
-            let s = seerr.clone();
-            let term = term.clone();
-            self.results.reload(&ctx, move || s.search(&term));
-        }
-
-        let scroll = ScrollArea::vertical().auto_shrink(false);
         if !term.is_empty() {
-            scroll.id_salt("found").show(ui, |ui| {
+            if self.results.is_idle() {
+                let (s, term) = (seerr.clone(), term.clone());
+                self.results.reload(&ctx, move || s.search(&term));
+            }
+            ScrollArea::vertical().auto_shrink(false).id_salt("found").show(ui, |ui| {
                 ui.add_space(14.0);
                 self.results(ui, cx);
             });
             return;
         }
-        if let (None, Some(e)) = (&self.trending.value, self.trending.error.clone()) {
+
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add_space(PAGE_MARGIN);
+            segments(ui, &mut self.tab, &[(Tab::Mine, "Your requests"), (Tab::Discover, "Discover")], 34.0);
+        });
+        let main = match self.tab {
+            Tab::Mine => {
+                start(&mut self.mine, Seerr::my_requests);
+                &self.mine
+            }
+            Tab::Discover => {
+                start(&mut self.trending, Seerr::trending);
+                start(&mut self.movies, |s| s.popular(Kind::Movie));
+                start(&mut self.shows, |s| s.popular(Kind::Tv));
+                &self.trending
+            }
+        };
+        if let (None, Some(e)) = (&main.value, main.error.clone()) {
             if error_notice(ui, &e) {
                 self.reload();
             }
             return;
         }
-        scroll.id_salt("discover").show(ui, |ui| {
-            for (heading, load) in [
-                ("Your requests", &self.mine),
-                ("Trending", &self.trending),
-                ("Popular movies", &self.movies),
-                ("Popular shows", &self.shows),
-            ] {
-                title_row(ui, cx, heading, load.value.as_deref().unwrap_or(&[]));
-            }
-            if self.trending.is_loading() {
+        ScrollArea::vertical().auto_shrink(false).id_salt(("tab", self.tab as u8)).show(ui, |ui| {
+            if main.is_loading() && main.value.is_none() {
+                ui.add_space(40.0);
                 ui.vertical_centered(|ui| ui.spinner());
+            }
+            match self.tab {
+                Tab::Mine => match self.mine.value.as_deref() {
+                    Some([]) => {
+                        let hint = "Search above, or look under Discover for something to request.";
+                        notice(ui, icon::PLUS_CIRCLE, "No requests yet", hint);
+                    }
+                    Some(titles) => {
+                        ui.add_space(14.0);
+                        title_grid(ui, cx, titles);
+                    }
+                    None => {}
+                },
+                Tab::Discover => {
+                    for (heading, load) in
+                        [("Trending", &self.trending), ("Popular movies", &self.movies), ("Popular shows", &self.shows)]
+                    {
+                        title_row(ui, cx, heading, load.value.as_deref().unwrap_or(&[]));
+                    }
+                }
             }
             ui.add_space(32.0);
         });
@@ -188,19 +236,7 @@ impl Requests {
         if found.is_empty() {
             notice(ui, icon::MAGNIFYING_GLASS, "No matches", "Try a different spelling or a shorter word.");
         }
-        let width = CardShape::Poster.row_width(cx.settings.look.card_size);
-        let room = ui.available_width() - 2.0 * PAGE_MARGIN;
-        let columns = ((room + COLUMN_GAP) / (width + COLUMN_GAP)).floor().max(1.0) as usize;
-        for line in found.chunks(columns) {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.add_space(PAGE_MARGIN);
-                for t in line {
-                    ui.push_id((t.id, t.media_type == Kind::Tv), |ui| title_card(ui, cx, t, width));
-                    ui.add_space(COLUMN_GAP);
-                }
-            });
-        }
+        title_grid(ui, cx, found);
         ui.add_space(32.0);
     }
 }
@@ -269,7 +305,7 @@ impl TitlePage {
             let width = ui.available_width();
             let art = Rect::from_min_size(top, vec2(width, (width * 0.42).clamp(300.0, 560.0)));
             if let Some(backdrop) = self.title.backdrop() {
-                cover_image(ui, cx, art, Some(&backdrop), 0, "");
+                cover_image_from_top(ui, cx, art, Some(&backdrop), "");
                 let clear = Color32::TRANSPARENT;
                 let (dark, dim) = (theme::bg().gamma_multiply(0.92), theme::bg().gamma_multiply(0.3));
                 gradient(ui, art, [dark, dim, dark, dim]);

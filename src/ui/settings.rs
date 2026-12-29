@@ -17,6 +17,20 @@ pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str, others: &[(String,
             ui.heading("Settings");
             ui.add_space(12.0);
 
+            section(ui, "Browsing", |ui| {
+                let detail = "How far the mouse wheel and touchpad move a page. Higher helps in a large library.";
+                setting(ui, "Scroll speed", detail, |ui| {
+                    let slider = egui::Slider::new(&mut cx.settings.scroll_speed, 1.0..=8.0)
+                        .step_by(0.5)
+                        .custom_formatter(|v, _| format!("{v}×"))
+                        .custom_parser(|t| t.trim().trim_end_matches(['×', 'x']).parse().ok());
+                    let slider = ui.add(slider);
+                    couch::moves_sideways(&slider);
+                    if slider.changed() {
+                        theme::set_scroll_speed(ui.ctx(), cx.settings.scroll_speed);
+                    }
+                });
+            });
             section(ui, "Video", |ui| {
                 toggle(
                     ui,

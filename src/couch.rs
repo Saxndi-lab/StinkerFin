@@ -51,6 +51,11 @@ pub fn start_here(r: &Response) {
     mark(&r.ctx, |m| m.start = m.start.filter(|s| s.0 == 0).or(Some((0, r.id))));
 }
 
+/// The same for what is drawn over a page, after it.
+pub fn start_here_instead(r: &Response) {
+    mark(&r.ctx, |m| m.start = Some((0, r.id)));
+}
+
 /// One of the things a page lists.
 pub fn start_here_otherwise(r: &Response) {
     mark(&r.ctx, |m| m.start = m.start.or(Some((1, r.id))));

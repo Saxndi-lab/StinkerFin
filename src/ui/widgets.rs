@@ -105,6 +105,15 @@ pub fn text_block(
 /// Fills `rect` with the image, cropping what doesn't fit. Shows a quiet
 /// placeholder until it has loaded.
 pub fn cover_image(ui: &Ui, cx: &mut Cx, rect: Rect, image: Option<&ImageRef>, radius: u8, glyph: &str) {
+    cover_image_at(ui, cx, rect, image, radius, glyph, 0.5);
+}
+
+/// `cover_image` that keeps the top of the image, where the faces are, and crops the bottom.
+pub fn cover_image_from_top(ui: &Ui, cx: &mut Cx, rect: Rect, image: Option<&ImageRef>, glyph: &str) {
+    cover_image_at(ui, cx, rect, image, 0, glyph, 0.0);
+}
+
+fn cover_image_at(ui: &Ui, cx: &mut Cx, rect: Rect, image: Option<&ImageRef>, radius: u8, glyph: &str, down: f32) {
     let ppp = ui.ctx().pixels_per_point();
     let loaded = image.and_then(|i| cx.images.get(ui.ctx(), cx.client, i, rect.width() * ppp));
     let alpha = loaded.as_ref().map_or(0.0, |l| l.1);
@@ -117,18 +126,19 @@ pub fn cover_image(ui: &Ui, cx: &mut Cx, rect: Rect, image: Option<&ImageRef>, r
     }
     if let Some((tex, alpha)) = loaded {
         egui::Image::from_texture((tex.id(), rect.size()))
-            .uv(cover_uv(tex.resolution_vec2(), rect.size()))
+            .uv(cover_uv(tex.resolution_vec2(), rect.size(), down))
             .corner_radius(CornerRadius::same(radius))
             .tint(Color32::WHITE.gamma_multiply(alpha))
             .paint_at(ui, rect);
     }
 }
 
-/// The part of an image that fills `target` without distortion, centred.
-fn cover_uv(image: Vec2, target: Vec2) -> Rect {
+/// The part of an image that fills `target` without distortion. It is centred sideways, and
+/// `down` is where it is between the top at 0 and the bottom at 1.
+fn cover_uv(image: Vec2, target: Vec2, down: f32) -> Rect {
     let (ia, ta) = (image.x / image.y.max(1.0), target.x / target.y.max(1.0));
     let size = if ia > ta { vec2(ta / ia, 1.0) } else { vec2(1.0, ia / ta) };
-    Rect::from_center_size(pos2(0.5, 0.5), size)
+    Rect::from_min_size(pos2(0.5 * (1.0 - size.x), down * (1.0 - size.y)), size)
 }
 
 /// A rectangle that blends between four corner colours:
@@ -418,6 +428,36 @@ fn round_button(ui: &mut Ui, glyph: &str, label: &str, size: f32, on: bool, sens
     response.on_hover_text(label).on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// Tabs, or a choice between a few words, side by side in one bar. Returns the chosen one.
+pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], height: f32) -> Option<Response> {
+    let mut chosen = None;
+    egui::Frame::new().fill(theme::surface()).stroke(theme::outline()).corner_radius(height / 2.0 + 4.0).inner_margin(4).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (option, name) in options {
+                let on = value == option;
+                let color = if on { Color32::WHITE } else { theme::MUTED };
+                let galley = ui.painter().layout_no_wrap((*name).to_owned(), font(14.0, Weight::Medium), color);
+                let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 32.0, height), Sense::click());
+                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, *name));
+                if on || response.hovered() || response.has_focus() {
+                    let fill = if on { theme::accent_deep() } else { theme::surface_hover() };
+                    ui.painter().rect_filled(rect, height / 2.0, fill);
+                }
+                ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
+                let response = response.on_hover_cursor(CursorIcon::PointingHand);
+                if response.clicked() {
+                    *value = *option;
+                }
+                if on {
+                    chosen = Some(response);
+                }
+            }
+        });
+    });
+    chosen
+}
+
 pub fn switch(ui: &mut Ui, on: &mut bool, title: &str) {
     let (rect, mut response) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::click());
     if response.clicked() {
@@ -537,9 +577,11 @@ mod tests {
 
     #[test]
     fn cover_crops_the_longer_side() {
-        let uv = cover_uv(vec2(200.0, 100.0), vec2(100.0, 100.0));
+        let uv = cover_uv(vec2(200.0, 100.0), vec2(100.0, 100.0), 0.5);
         assert_eq!((uv.min.x, uv.max.x, uv.min.y, uv.max.y), (0.25, 0.75, 0.0, 1.0));
-        let uv = cover_uv(vec2(100.0, 200.0), vec2(100.0, 100.0));
+        let uv = cover_uv(vec2(100.0, 200.0), vec2(100.0, 100.0), 0.5);
         assert_eq!((uv.min.x, uv.max.x, uv.min.y, uv.max.y), (0.0, 1.0, 0.25, 0.75));
+        let uv = cover_uv(vec2(100.0, 200.0), vec2(100.0, 100.0), 0.0);
+        assert_eq!((uv.min.x, uv.max.x, uv.min.y, uv.max.y), (0.0, 1.0, 0.0, 0.5));
     }
 }

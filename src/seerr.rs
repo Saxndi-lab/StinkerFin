@@ -598,7 +598,7 @@ impl Seerr {
     /// What this user asked for most recently.
     pub fn my_requests(&self) -> Result<Vec<Title>> {
         let by = self.user.map(|u| format!("&requestedBy={u}")).unwrap_or_default();
-        let page: Page<Request> = self.get(&format!("/request?take=20&sort=added{by}"))?;
+        let page: Page<Request> = self.get(&format!("/request?take=60&sort=added{by}"))?;
         let mut seen = vec![];
         for media in page.results.into_iter().filter_map(|r| r.media) {
             let key = (media.media_type, media.tmdb_id);
@@ -607,7 +607,7 @@ impl Seerr {
             }
         }
         // The list has only numbers. Seerr keeps the names it looked up before.
-        Ok(seen.into_iter().take(12).filter_map(|(kind, id)| self.details(kind, id).ok()).collect())
+        Ok(seen.into_iter().take(30).filter_map(|(kind, id)| self.details(kind, id).ok()).collect())
     }
 
     fn named(&self, kind: Kind, id: i64) -> Option<Title> {

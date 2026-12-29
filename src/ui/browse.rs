@@ -8,7 +8,7 @@ use egui_phosphor::regular as icon;
 
 use super::theme::{self, Weight, font};
 use super::widgets::{
-    CARD_TEXT, CardShape, PAGE_MARGIN, card, card_row, cover_image, error_notice, gradient, icon_button, icon_text, notice,
+    CARD_TEXT, CardShape, PAGE_MARGIN, card, card_row, cover_image_from_top, error_notice, gradient, icon_button, icon_text, notice,
     placeholder_icon, primary_button, skeleton_row, text_block,
 };
 use super::{Action, Cx, look, requests};
@@ -187,7 +187,7 @@ impl Home {
                 let shown = self.suggested.as_ref().and_then(|id| ideas.iter().position(|i| i.id == *id)).unwrap_or(0);
                 // The neighbours load ahead, so clicking through is instant.
                 let around = [(shown + 1) % ideas.len(), (shown + ideas.len() - 1) % ideas.len()];
-                let width = ui.available_width() * ui.ctx().pixels_per_point();
+                let width = hero_art(vec2(ui.available_width(), hero_height(ui))).x * ui.ctx().pixels_per_point();
                 for backdrop in around.iter().filter_map(|n| ideas[*n].backdrop()) {
                     cx.images.get(ui.ctx(), cx.client, &backdrop, width);
                 }
@@ -223,7 +223,7 @@ impl Home {
         let before = look.clone();
         egui::Popup::menu(&button)
             .align(egui::RectAlign::BOTTOM_END)
-            .frame(egui::Frame::popup(ui.style()).inner_margin(18))
+            .frame(egui::Frame::popup(ui.style()).inner_margin(16).corner_radius(16))
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 couch::stays_open(ui.ctx());
@@ -238,8 +238,16 @@ impl Home {
     }
 }
 
+const BACKDROP: f32 = 16.0 / 9.0;
+
+/// Most of the page, with a glimpse of the first row below, but no more than the picture has.
 fn hero_height(ui: &Ui) -> f32 {
-    (ui.available_height() * 0.52).clamp(280.0, 520.0)
+    (ui.available_height() * 0.78).min(ui.available_width() / BACKDROP).max(320.0)
+}
+
+/// How large the picture is on a banner of this size: all of it, as high as the banner.
+fn hero_art(banner: egui::Vec2) -> egui::Vec2 {
+    vec2((banner.y * BACKDROP).min(banner.x), banner.y)
 }
 
 /// A large picture with the title and buttons. For a suggestion, `place` is its number
@@ -247,11 +255,16 @@ fn hero_height(ui: &Ui) -> f32 {
 fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, place: Option<(usize, usize)>) -> Option<usize> {
     let height = hero_height(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
-    cover_image(ui, cx, rect, item.backdrop().as_ref(), 0, placeholder_icon(item));
+    // On the right, because the text is on the left. The page's colour fills what is left over.
+    let art = egui::Align2::RIGHT_TOP.align_size_within_rect(hero_art(rect.size()), rect);
+    cover_image_from_top(ui, cx, art, item.backdrop().as_ref(), placeholder_icon(item));
     let clear = egui::Color32::TRANSPARENT;
+    if art.min.x > rect.min.x + 0.5 {
+        gradient(ui, art.with_max_x(art.min.x + art.width() * 0.3), [theme::bg(), clear, theme::bg(), clear]);
+    }
     let shade = theme::bg().gamma_multiply(0.92);
     gradient(ui, rect.with_max_x(rect.center().x + rect.width() * 0.25), [shade, clear, shade, clear]);
-    gradient(ui, rect.with_min_y(rect.max.y - height * 0.5), [clear, clear, theme::bg(), theme::bg()]);
+    gradient(ui, rect.with_min_y(rect.max.y - (height * 0.5).min(300.0)), [clear, clear, theme::bg(), theme::bg()]);
 
     let width = (rect.width() * 0.5).clamp(300.0, 620.0).min(rect.width() - 2.0 * PAGE_MARGIN);
     let x = rect.min.x + PAGE_MARGIN;
@@ -294,9 +307,13 @@ fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, place: Option<(usize, usize)>) ->
             }
         });
     });
-    let (shown, count) = place.filter(|p| p.1 > 1)?;
-    let room = rect.width() - 2.0 * PAGE_MARGIN - 230.0;
-    pager(ui, rect.right_bottom() - vec2(PAGE_MARGIN, 34.0), room, shown, count)
+    let pages = place.filter(|p| p.1 > 1).and_then(|(shown, count)| {
+        let room = rect.width() - 2.0 * PAGE_MARGIN - 230.0;
+        pager(ui, rect.right_bottom() - vec2(PAGE_MARGIN, 34.0), room, shown, count)
+    });
+    // All of the picture, not only the button.
+    couch::show_row(ui, rect);
+    pages
 }
 
 /// Arrows with a dot for each suggestion between them, ending at `right`. Where the

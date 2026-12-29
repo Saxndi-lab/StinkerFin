@@ -72,6 +72,8 @@ impl Default for Look {
 #[serde(default)]
 pub struct Settings {
     pub look: Look,
+    /// How far a turn of the mouse wheel goes, compared to the usual.
+    pub scroll_speed: f32,
     pub hardware_decoding: bool,
     pub hdr_output: bool,
     /// What NVIDIA RTX cards do for the picture, chosen in the player.
@@ -127,6 +129,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             look: Look::default(),
+            scroll_speed: 1.0,
             hardware_decoding: true,
             hdr_output: true,
             rtx_upscaling: Level::Off,

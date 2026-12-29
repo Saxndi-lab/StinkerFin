@@ -7,7 +7,7 @@ use egui_phosphor::regular as icon;
 
 use super::theme::{self, Weight, font, icon_font};
 use super::widgets::{
-    CardShape, PAGE_MARGIN, card_row, cover_image, error_notice, gradient, icon_toggle, pill, placeholder_icon,
+    CardShape, PAGE_MARGIN, card_row, cover_image, cover_image_from_top, error_notice, gradient, icon_toggle, pill, placeholder_icon,
     primary_button, progress_bar, row, score_pills, text_block,
 };
 use super::{Action, Cx};
@@ -150,7 +150,7 @@ impl Detail {
         let full_w = ui.available_width();
         let art = Rect::from_min_size(top, vec2(full_w, (full_w * 0.42).clamp(300.0, 560.0)));
         if let Some(backdrop) = item.backdrop() {
-            cover_image(ui, cx, art, Some(&backdrop), 0, "");
+            cover_image_from_top(ui, cx, art, Some(&backdrop), "");
             let clear = Color32::TRANSPARENT;
             let shade = theme::bg().gamma_multiply(0.85);
             gradient(ui, art, [shade, clear, shade, clear]);

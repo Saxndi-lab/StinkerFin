@@ -1,11 +1,12 @@
 //! The panel that customizes the home page and the app's colours.
 
 use egui::ecolor::Hsva;
-use egui::{Color32, CursorIcon, Sense, Ui, pos2, vec2};
+use egui::{Align2, Color32, CursorIcon, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
 
-use super::theme::{self, Weight, font};
-use super::widgets::{icon_button, icon_text, switch};
+use super::theme::{self, Weight, font, icon_font};
+use super::widgets::{icon_button, segments, switch, text_block};
+use crate::couch;
 use crate::config::{Background, Banner, CardSize, HomeRow, Look};
 
 const ACCENTS: [([u8; 3], &str); 7] = [
@@ -25,137 +26,308 @@ pub fn arrange(saved: &[HomeRow], available: &[String]) -> Vec<HomeRow> {
     known.chain(new.map(|id| HomeRow { id: id.clone(), shown: true })).collect()
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Tab {
+    #[default]
+    Layout,
+    Colors,
+}
+
+const WIDTH: f32 = 420.0;
+const GAP: f32 = 10.0;
+
 /// `rows` holds the id and title of each row that the home page can show.
 pub fn panel(ui: &mut Ui, look: &mut Look, rows: &[(String, String)]) {
     let before = look.clone();
-    ui.set_width(366.0);
-    ui.spacing_mut().item_spacing.y = 8.0;
-    ui.spacing_mut().button_padding = vec2(12.0, 6.0);
-    let height = ui.ctx().content_rect().height() - 120.0;
-    egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| {
-        title(ui, "At the top");
-        choices(
-            ui,
-            &mut look.banner,
-            &[(Banner::Suggestion, "Suggestion"), (Banner::Continue, "Continue watching"), (Banner::Off, "Nothing")],
-        );
+    ui.set_width(WIDTH);
+    ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+    let tab_id = Id::unique("customize tab");
+    let mut tab: Tab = ui.data(|d| d.get_temp(tab_id)).unwrap_or_default();
 
-        title(ui, "Rows");
-        let ids: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
-        let mut order = arrange(&look.rows, &ids);
-        let mut moved = None;
-        let last = order.len().saturating_sub(1);
-        for (n, row) in order.iter_mut().enumerate() {
-            let name = rows.iter().find(|r| r.0 == row.id).map_or("", |r| r.1.as_str());
-            ui.push_id(&row.id, |ui| {
-                ui.horizontal(|ui| {
-                    switch(ui, &mut row.shown, name);
-                    ui.add_space(4.0);
-                    ui.label(name);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let down = ui.add_enabled_ui(n < last, |ui| icon_button(ui, icon::ARROW_DOWN, "Move down", 28.0));
-                        let up = ui.add_enabled_ui(n > 0, |ui| icon_button(ui, icon::ARROW_UP, "Move up", 28.0));
-                        if down.inner.clicked() {
-                            moved = Some((n, n + 1));
-                        }
-                        if up.inner.clicked() {
-                            moved = Some((n, n - 1));
-                        }
-                    });
-                });
-            });
-        }
-        if let Some((a, b)) = moved {
-            order.swap(a, b);
-        }
-        // Rows of libraries that are missing right now keep their place in the settings.
-        let missing = look.rows.iter().filter(|r| !ids.contains(&r.id)).cloned();
-        let order: Vec<HomeRow> = order.into_iter().chain(missing).collect();
-        if moved.is_some() || arrange(&look.rows, &ids)[..] != order[..ids.len()] {
-            look.rows = order;
-        }
-
-        title(ui, "Poster size");
-        choices(
-            ui,
-            &mut look.card_size,
-            &[(CardSize::Small, "Small"), (CardSize::Medium, "Medium"), (CardSize::Large, "Large")],
-        );
-
-        title(ui, "Color");
-        ui.horizontal(|ui| {
-            for (rgb, name) in ACCENTS {
-                let color = theme::rgb(rgb);
-                if swatch(ui, color, name, look.accent == rgb) {
-                    look.accent = rgb;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Customize").font(font(20.0, Weight::Bold)));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if icon_button(ui, icon::X, "Close", 32.0).clicked() {
+                ui.close();
+            }
+            ui.add_enabled_ui(*look != Look::default(), |ui| {
+                if icon_button(ui, icon::ARROW_COUNTER_CLOCKWISE, "Back to how it was at first", 32.0).clicked() {
+                    *look = Look::default();
                 }
-            }
+            });
         });
-        hue_strip(ui, &mut look.accent);
+    });
+    // Not at "Reset", which comes first.
+    if let Some(chosen) = segments(ui, &mut tab, &[(Tab::Layout, "Layout"), (Tab::Colors, "Colors")], 30.0) {
+        couch::start_here_instead(&chosen);
+    }
+    ui.data_mut(|d| d.insert_temp(tab_id, tab));
 
-        title(ui, "Background");
-        choices(
-            ui,
-            &mut look.background,
-            &[
-                (Background::Midnight, "Midnight"),
-                (Background::Black, "Black"),
-                (Background::Graphite, "Graphite"),
-                (Background::Ocean, "Ocean"),
-            ],
-        );
-        let was_oled = look.oled && look.background == Background::Black;
-        let mut oled = was_oled;
-        ui.horizontal(|ui| {
-            switch(ui, &mut oled, "Deep black for OLED screens");
-            ui.add_space(4.0);
-            ui.label("Deep black for OLED screens");
-        });
-        if oled != was_oled {
-            look.oled = oled;
-            if oled {
-                look.background = Background::Black;
-            }
-        }
-
-        ui.add_space(6.0);
-        if ui.button(icon_text(icon::ARROW_COUNTER_CLOCKWISE, "Reset", 14.0, Weight::Medium)).clicked() {
-            *look = Look::default();
-        }
+    let height = ui.ctx().content_rect().height() - 220.0;
+    let scroll = egui::ScrollArea::vertical().id_salt(tab as u8).max_height(height).min_scrolled_height(height);
+    scroll.show(ui, |ui| match tab {
+        Tab::Layout => layout(ui, look, rows),
+        Tab::Colors => colors(ui, look),
     });
     if (look.accent, look.background, look.oled) != (before.accent, before.background, before.oled) {
         theme::apply(ui.ctx(), look);
     }
 }
 
-fn title(ui: &mut Ui, text: &str) {
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new(text).font(font(13.0, Weight::SemiBold)).color(theme::MUTED));
+fn layout(ui: &mut Ui, look: &mut Look, rows: &[(String, String)]) {
+    group(ui, "At the top", |ui| {
+        let options =
+            [(Banner::Suggestion, "Suggestion"), (Banner::Continue, "Continue watching"), (Banner::Off, "Nothing")];
+        tiles(ui, 66.0, &options, look.banner, |ui, rect, option| draw_banner(ui, rect, *option), |b| look.banner = b);
+    });
+    group(ui, "Poster size", |ui| {
+        let options = [(CardSize::Small, "Small"), (CardSize::Medium, "Medium"), (CardSize::Large, "Large")];
+        tiles(ui, 58.0, &options, look.card_size, |ui, rect, option| draw_posters(ui, rect, *option), |s| look.card_size = s);
+    });
+    group(ui, "Rows", |ui| arrange_rows(ui, look, rows));
 }
 
-fn choices<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+fn colors(ui: &mut Ui, look: &mut Look) {
+    group(ui, "Accent", |ui| {
+        ui.horizontal(|ui| {
+            const SIZE: f32 = 38.0;
+            let count = ACCENTS.len() as f32;
+            ui.spacing_mut().item_spacing.x = (ui.available_width() - count * SIZE) / (count - 1.0);
+            for (rgb, name) in ACCENTS {
+                if swatch(ui, theme::rgb(rgb), name, look.accent == rgb, SIZE) {
+                    look.accent = rgb;
+                }
+            }
+        });
+        ui.label(egui::RichText::new("Or any other").font(font(12.5, Weight::Regular)).color(theme::MUTED));
+        hue_strip(ui, &mut look.accent);
+    });
+    group(ui, "Background", |ui| {
+        let black = Background::Black;
+        let options = [
+            ((Background::Midnight, false), "Midnight"),
+            ((Background::Graphite, false), "Graphite"),
+            ((Background::Ocean, false), "Ocean"),
+            ((black, false), "Black"),
+            ((black, true), "OLED black"),
+        ];
+        let now = (look.background, look.oled && look.background == black);
+        for line in options.chunks(3) {
+            tiles(ui, 66.0, line, now, |ui, rect, option| draw_page(ui, rect, *option), |new| {
+                (look.background, look.oled) = new;
+            });
+        }
+        let text = "OLED black switches the pixels of an OLED screen off completely.";
+        ui.label(egui::RichText::new(text).font(font(12.5, Weight::Regular)).color(theme::MUTED));
+    });
+}
+
+/// A card of the panel with a heading.
+fn group(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
+    let frame = egui::Frame::new().fill(theme::bg()).stroke(theme::outline()).corner_radius(12).inner_margin(14);
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(egui::RichText::new(title).font(font(14.0, Weight::SemiBold)));
+        content(ui);
+    });
+}
+
+/// Up to three choices on a line, each a small drawing with its name below.
+fn tiles<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    height: f32,
+    options: &[(T, &str)],
+    chosen: T,
+    draw: impl Fn(&Ui, Rect, &T),
+    mut pick: impl FnMut(T),
+) {
+    let width = (ui.available_width() - 2.0 * GAP) / 3.0;
+    ui.horizontal(|ui| {
         for (option, name) in options {
-            let on = value == option;
-            let fill = if on { theme::accent_deep() } else { theme::surface_hover() };
-            let button = egui::Button::new(*name).fill(fill).corner_radius(16).min_size(vec2(0.0, 32.0));
-            if ui.add(button).clicked() {
-                *value = *option;
+            let on = chosen == *option;
+            let (rect, response) = ui.allocate_exact_size(vec2(width, height + 24.0), Sense::click());
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *name));
+            let lit = response.hovered() || response.has_focus();
+            let picture = rect.with_max_y(rect.min.y + height);
+            draw(ui, picture, option);
+            let stroke = match (on, lit) {
+                (true, _) => Stroke::new(2.0, theme::accent()),
+                (_, true) => Stroke::new(2.0, theme::MUTED),
+                _ => Stroke::new(1.0, theme::line()),
+            };
+            ui.painter().rect_stroke(picture, 8.0, stroke, StrokeKind::Inside);
+            let (weight, color) = if on { (Weight::SemiBold, theme::TEXT) } else { (Weight::Medium, theme::MUTED) };
+            let at = pos2(rect.center().x, rect.max.y - 8.0);
+            ui.painter().text(at, Align2::CENTER_CENTER, name, font(12.5, weight), color);
+            if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                pick(*option);
             }
         }
     });
 }
 
-fn swatch(ui: &mut Ui, color: Color32, name: &str, on: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+/// A line of posters, as on the home page, cut off where the drawing ends.
+fn posters(ui: &Ui, rect: Rect, top: f32, width: f32, color: Color32) {
+    let painter = ui.painter().with_clip_rect(rect.shrink(1.0).intersect(ui.clip_rect()));
+    let mut x = rect.min.x + 9.0;
+    while x < rect.max.x {
+        painter.rect_filled(Rect::from_min_size(pos2(x, top), vec2(width, width * 1.5)), 3.0, color);
+        x += width + 5.0;
+    }
+}
+
+fn draw_banner(ui: &Ui, rect: Rect, banner: Banner) {
+    let painter = ui.painter();
+    let grey = theme::surface_hover();
+    painter.rect_filled(rect, 8.0, theme::surface());
+    if banner == Banner::Off {
+        posters(ui, rect, rect.min.y + 9.0, 13.0, grey);
+        return posters(ui, rect, rect.min.y + 37.0, 13.0, grey);
+    }
+    let top = rect.with_max_y(rect.min.y + 42.0);
+    let round = egui::CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 };
+    painter.rect_filled(top, round, theme::accent_deep().gamma_multiply(0.55));
+    let line = |y: f32, width: f32, color| {
+        painter.rect_filled(Rect::from_min_size(top.min + vec2(9.0, y), vec2(width, 4.0)), 2.0, color);
+    };
+    if banner == Banner::Suggestion {
+        painter.text(top.center() + vec2(28.0, 0.0), Align2::CENTER_CENTER, icon::SPARKLE, icon_font(20.0, true), theme::TEXT);
+        line(20.0, 38.0, theme::TEXT);
+        line(28.0, 26.0, theme::MUTED);
+    } else {
+        painter.text(top.center() - vec2(0.0, 4.0), Align2::CENTER_CENTER, icon::PLAY, icon_font(18.0, true), theme::TEXT);
+        line(32.0, top.width() - 18.0, theme::bg());
+        line(32.0, (top.width() - 18.0) * 0.6, theme::accent());
+    }
+    posters(ui, rect, rect.min.y + 48.0, 13.0, grey);
+}
+
+fn draw_posters(ui: &Ui, rect: Rect, size: CardSize) {
+    ui.painter().rect_filled(rect, 8.0, theme::surface());
+    let width = match size {
+        CardSize::Small => 15.0,
+        CardSize::Medium => 21.0,
+        CardSize::Large => 28.0,
+    };
+    posters(ui, rect, rect.center().y - width * 0.75, width, theme::surface_hover());
+}
+
+fn draw_page(ui: &Ui, rect: Rect, (background, oled): (Background, bool)) {
+    let [bg, card, line] = theme::sample(background, oled);
+    ui.painter().rect_filled(rect, 8.0, bg);
+    let title = Rect::from_min_size(rect.min + vec2(9.0, 10.0), vec2(34.0, 4.0));
+    ui.painter().rect_filled(title, 2.0, theme::accent());
+    ui.painter().rect_filled(title.translate(vec2(0.0, 8.0)).with_max_x(rect.max.x - 9.0), 2.0, line);
+    posters(ui, rect, rect.min.y + 28.0, 18.0, card);
+}
+
+/// The rows of the home page, to switch on and off and to put in order, by dragging them or
+/// with the arrows.
+fn arrange_rows(ui: &mut Ui, look: &mut Look, rows: &[(String, String)]) {
+    const LINE: f32 = 44.0;
+    let ids: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
+    let mut order = arrange(&look.rows, &ids);
+    let count = order.len();
+    let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), count as f32 * LINE), Sense::hover());
+    let mut moved = None;
+    let mut held = None;
+    let id_of = |row: &HomeRow| Id::unique(("home row", &row.id));
+    // The one that is being dragged comes last, to be above the others.
+    let mut turns: Vec<usize> = (0..count).collect();
+    turns.sort_by_key(|n| ui.ctx().is_being_dragged(id_of(&order[*n])));
+    for n in turns {
+        let row = &mut order[n];
+        let id = id_of(row);
+        let name = rows.iter().find(|r| r.0 == row.id).map_or("", |r| r.1.as_str());
+        let place = area.min.y + n as f32 * LINE;
+        // Relative to the list, so that scrolling doesn't make the rows lag behind.
+        let mut y = area.min.y + ui.ctx().animate_value_with_time(id.with("y"), n as f32 * LINE, 0.12);
+        let grip = Rect::from_min_size(pos2(area.min.x, place), vec2(area.width() - 126.0, LINE));
+        let dragged = ui.interact(grip, id, Sense::DRAG);
+        if let Some(at) = dragged.interact_pointer_pos().filter(|_| dragged.dragged()) {
+            y = (at.y - LINE / 2.0).clamp(area.min.y, area.max.y - LINE);
+            let to = (((at.y - area.min.y) / LINE).max(0.0) as usize).min(count - 1);
+            if to != n {
+                moved = Some((n, to));
+            }
+            held = Some(id);
+        }
+        let hovered = dragged.hovered();
+        dragged.on_hover_and_drag_cursor(if held == Some(id) { CursorIcon::Grabbing } else { CursorIcon::Grab });
+        let rect = Rect::from_min_size(pos2(area.min.x, y), vec2(area.width(), LINE));
+
+        if held == Some(id) || hovered {
+            let fill = if held == Some(id) { theme::surface_hover() } else { theme::surface() };
+            ui.painter().rect_filled(rect.shrink2(vec2(0.0, 2.0)), 8.0, fill);
+        }
+        let middle = rect.center().y;
+        let grey = if hovered { theme::TEXT } else { theme::MUTED };
+        let at = pos2(rect.min.x + 14.0, middle);
+        ui.painter().text(at, Align2::CENTER_CENTER, icon::DOTS_SIX_VERTICAL, icon_font(18.0, false), grey);
+        let color = if row.shown { theme::TEXT } else { theme::MUTED };
+        let room = area.width() - 126.0 - 34.0;
+        let text = pos2(rect.min.x + 32.0, middle - 9.0);
+        text_block(ui, text, room, 1, font(14.0, Weight::Medium), color, name);
+        let builder = egui::UiBuilder::new()
+            .id_salt(id)
+            .max_rect(rect.with_min_x(rect.max.x - 122.0).with_max_x(rect.max.x - 6.0))
+            .layout(egui::Layout::right_to_left(egui::Align::Center));
+        ui.scope_builder(builder, |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            switch(ui, &mut row.shown, name);
+            ui.add_space(4.0);
+            if arrow(ui, icon::CARET_DOWN, "Move down", id.with("down"), n + 1 < count) {
+                moved = Some((n, n + 1));
+            }
+            if arrow(ui, icon::CARET_UP, "Move up", id.with("up"), n > 0) {
+                moved = Some((n, n - 1));
+            }
+        });
+    }
+    if let Some((from, to)) = moved {
+        let row = order.remove(from);
+        order.insert(to, row);
+    }
+    // Rows of libraries that are missing right now keep their place in the settings.
+    if moved.is_some() || arrange(&look.rows, &ids) != order {
+        let missing = look.rows.iter().filter(|r| !ids.contains(&r.id)).cloned();
+        look.rows = order.into_iter().chain(missing).collect();
+    }
+}
+
+/// `id` is the same wherever the row goes, so a gamepad can move it several places. For that
+/// reason the arrow can also be chosen where there is nothing further.
+fn arrow(ui: &mut Ui, glyph: &str, label: &str, id: Id, enabled: bool) -> bool {
+    let (_, rect) = ui.allocate_space(vec2(26.0, 28.0));
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    let lit = enabled && (response.hovered() || response.has_focus());
+    if lit {
+        ui.painter().rect_filled(rect, 6.0, theme::surface_hover());
+    }
+    let color = match (enabled, lit) {
+        (false, _) => theme::line(),
+        (_, true) => theme::TEXT,
+        _ => theme::MUTED,
+    };
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(15.0, false), color);
+    if !enabled {
+        return false;
+    }
+    response.on_hover_text(label).on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+fn swatch(ui: &mut Ui, color: Color32, name: &str, on: bool, size: f32) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
-    ui.painter().circle_filled(rect.center(), 11.0, color);
-    ui.painter().circle_stroke(rect.center(), 11.0, egui::Stroke::new(1.0, theme::line()));
+    let radius = size / 2.0;
+    ui.painter().circle_filled(rect.center(), radius - 4.0, color);
     if on || response.hovered() || response.has_focus() {
-        let ring = if on { theme::TEXT } else { theme::MUTED };
-        ui.painter().circle_stroke(rect.center(), 13.5, egui::Stroke::new(2.0, ring));
+        let ring = if on { color } else { theme::MUTED };
+        ui.painter().circle_stroke(rect.center(), radius - 1.0, Stroke::new(2.0, ring));
+    }
+    if on {
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::CHECK, icon_font(16.0, false), Color32::WHITE);
     }
     response.on_hover_text(name).on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
@@ -163,8 +335,11 @@ fn swatch(ui: &mut Ui, color: Color32, name: &str, on: bool) -> bool {
 /// Any hue, by dragging along the spectrum. The theme takes care of the brightness.
 fn hue_strip(ui: &mut Ui, accent: &mut [u8; 3]) {
     let color = |hue: f32| Hsva::new(hue, 0.88, 0.88, 1.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width().min(340.0), 24.0), Sense::click_and_drag());
-    let bar = rect.shrink2(vec2(10.0, 6.0));
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click_and_drag());
+    let bar = rect.shrink2(vec2(10.0, 7.0));
+    for (end, hue) in [(bar.left_center(), 0.0), (bar.right_center(), 1.0)] {
+        ui.painter().circle_filled(end, bar.height() / 2.0, color(hue));
+    }
     const STEPS: usize = 36;
     let mut mesh = egui::Mesh::default();
     for n in 0..=STEPS {

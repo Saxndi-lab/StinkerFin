@@ -86,6 +86,12 @@ pub fn card(ui: &egui::Ui, rect: egui::Rect, radius: f32, lit: bool) {
     ui.painter().rect(rect, radius, fill, outline(), egui::StrokeKind::Inside);
 }
 
+/// The page, a card on it and a line, in a background that isn't necessarily in use.
+pub fn sample(background: Background, oled: bool) -> [Color32; 3] {
+    let s = &SHADES[if oled { OLED } else { background as usize }];
+    [s.bg, if oled { s.surface_hover } else { s.surface }, s.line]
+}
+
 /// For the player's menus, as 0xRRGGBB.
 pub fn panel_hex() -> u32 {
     if is_oled() { 0 } else { 0x14161D }
@@ -208,6 +214,14 @@ pub fn install(ctx: &egui::Context) {
         o.theme_preference = egui::ThemePreference::Dark;
         o.zoom_with_keyboard = true;
     });
+}
+
+/// How far a turn of the mouse wheel goes. 1 is what egui does by itself.
+pub fn set_scroll_speed(ctx: &egui::Context, speed: f32) {
+    // The settings file can say anything.
+    let speed = if speed.is_finite() { speed.clamp(0.5, 10.0) } else { 1.0 };
+    let usual = egui::InputOptions::default().line_scroll_speed;
+    ctx.options_mut(|o| o.input_options.line_scroll_speed = usual * speed);
 }
 
 fn style(style: &mut egui::Style) {

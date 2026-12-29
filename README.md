@@ -75,7 +75,7 @@ The download button on a page, or in the menu of a title, keeps the original fil
 
 ## Home page
 
-"Customize" at the top right of the home page changes what is at the top (a suggestion, what you were watching, or nothing), which rows are shown and in what order, the poster size, and the app's colors. Suggestions are titles you haven't watched, from your own library except for the last row:
+"Customize" at the top right of the home page changes what is at the top (a suggestion, what you were watching, or nothing), which rows are shown and in what order (drag them, or use the arrows), the poster size, and the app's colors. Suggestions are titles you haven't watched, from your own library except for the last row:
 
 - At the top, 16 of them to click through with the arrows, the dots, or the left and right arrow keys, starting with the genres you watch most.
 - "Because you watched ...": titles similar to the last ones you watched.
@@ -85,12 +85,14 @@ The download button on a page, or in the menu of a title, keeps the original fil
 
 The rows stay the same until you finish watching something else.
 
+In a large library, "Scroll speed" in Settings > Browsing makes the mouse wheel and touchpad go up to 8 times as far.
+
 ## Requests with Seerr
 
 1. In Seerr, copy the API key from Settings > General.
 2. In StinkerFin, enter the server address and that key in Settings > Seerr, and press Connect.
 
-"Requests" then appears in the sidebar, and searches also list titles that aren't in your library. When you request something, you can pick one of the quality profiles that Radarr or Sonarr offers through Seerr. "Default" leaves the choice to Seerr. 4K servers set up in Seerr are listed too. Seerr lets only administrators and users with its "Advanced Requests" permission choose a profile, and 4K needs its own permission. Everyone else sees just what they may use.
+"Requests" then appears in the sidebar, with your own requests and, under "Discover", what is trending and popular. Searches also list titles that aren't in your library. When you request something, you can pick one of the quality profiles that Radarr or Sonarr offers through Seerr. "Default" leaves the choice to Seerr. 4K servers set up in Seerr are listed too. Seerr lets only administrators and users with its "Advanced Requests" permission choose a profile, and 4K needs its own permission. Everyone else sees just what they may use.
 
 Requests are made as the Seerr user linked to your Jellyfin account, so your limits and approvals apply. If there is no such user, they are made as the owner of the key. The key gives full control of Seerr. It is encrypted for your Windows account. Posters on these pages come from image.tmdb.org.
 

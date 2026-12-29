@@ -226,6 +226,7 @@ impl App {
         start::note("Settings loaded");
         update::tidy();
         theme::apply(ctx, &config.settings.look);
+        theme::set_scroll_speed(ctx, config.settings.scroll_speed);
         let repaint = ctx.clone();
         let discord = Discord::new(move || repaint.request_repaint());
         discord.configure(config.settings.discord && !start::is_safe());

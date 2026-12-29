@@ -4,6 +4,18 @@ What changed for people who use the app, newest version first. The section of a 
 the text of its release page. Headings, where there is something to say: Added, Changed, Fixed,
 Removed, and Known limits. The release pages of versions before 0.5.0 were added afterwards.
 
+## 0.5.3 (2026-12-29)
+
+### Added
+- "Scroll speed" in Settings > Browsing, up to 8 times as fast, for large libraries.
+- Rows of the home page can be dragged into order in the "Customize" menu. The arrows are still there.
+
+### Changed
+- The banner on the home page is larger and shows the whole picture. Before, the top and bottom were cut off, and often a head with them.
+- The pages of movies and shows keep the top of the picture in view too.
+- The "Customize" menu has a new look: small previews for the banner, the poster size and the background, and two tabs, "Layout" and "Colors". "Deep black for OLED screens" is now the background "OLED black".
+- The Requests page has two tabs. "Your requests" shows up to 30 of them instead of 12, and "Discover" has Trending, Popular movies and Popular shows.
+
 ## 0.5.2 (2026-12-29)
 
 ### Changed
