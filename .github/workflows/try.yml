@@ -1,19 +1,12 @@
-name: Try on Windows
+name: Look up a crash address
 on:
   push:
     branches: [try-0-5-2]
 jobs:
-  try:
+  look:
     runs-on: windows-2025
-    timeout-minutes: 12
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v5
-      - name: 0.5.2
-        if: always()
-        shell: pwsh
-        run: packaging/try.ps1 (Get-Item files/StinkerFin-Setup-0.5.2.exe).FullName
-      - name: Broken 0.5.1
-        if: always()
-        continue-on-error: true
-        shell: pwsh
-        run: packaging/try.ps1 (Get-Item files/broken.exe).FullName
+      - run: python -m pip install -q pefile
+      - run: python tools/find.py
