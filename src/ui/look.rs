@@ -7,7 +7,7 @@ use egui_phosphor::regular as icon;
 use super::theme::{self, Weight, font, icon_font};
 use super::widgets::{icon_button, segments, switch, text_block};
 use crate::couch;
-use crate::config::{Background, Banner, CardSize, HomeRow, Look};
+use crate::config::{Background, Banner, CardSize, HomeRow, ListStyle, Look, RowStyle};
 
 const ACCENTS: [([u8; 3], &str); 7] = [
     ([157, 123, 255], "Violet"),
@@ -29,7 +29,8 @@ pub fn arrange(saved: &[HomeRow], available: &[String]) -> Vec<HomeRow> {
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Tab {
     #[default]
-    Layout,
+    Home,
+    Titles,
     Colors,
 }
 
@@ -58,7 +59,7 @@ pub fn panel(ui: &mut Ui, look: &mut Look, rows: &[(String, String)], has_seerr:
         });
     });
     // Not at "Reset", which comes first.
-    if let Some(chosen) = segments(ui, &mut tab, &[(Tab::Layout, "Layout"), (Tab::Colors, "Colors")], 30.0) {
+    if let Some(chosen) = segments(ui, &mut tab, &[(Tab::Home, "Home page"), (Tab::Titles, "Titles"), (Tab::Colors, "Colors")], 30.0) {
         couch::start_here_instead(&chosen);
     }
     ui.data_mut(|d| d.insert_temp(tab_id, tab));
@@ -66,7 +67,8 @@ pub fn panel(ui: &mut Ui, look: &mut Look, rows: &[(String, String)], has_seerr:
     let height = ui.ctx().content_rect().height() - 220.0;
     let scroll = egui::ScrollArea::vertical().id_salt(tab as u8).max_height(height).min_scrolled_height(height);
     scroll.show(ui, |ui| match tab {
-        Tab::Layout => layout(ui, look, rows, has_seerr),
+        Tab::Home => home(ui, look, rows),
+        Tab::Titles => titles(ui, look, has_seerr),
         Tab::Colors => colors(ui, look),
     });
     if (look.accent, look.background, look.oled) != (before.accent, before.background, before.oled) {
@@ -74,13 +76,36 @@ pub fn panel(ui: &mut Ui, look: &mut Look, rows: &[(String, String)], has_seerr:
     }
 }
 
-fn layout(ui: &mut Ui, look: &mut Look, rows: &[(String, String)], has_seerr: bool) {
+fn home(ui: &mut Ui, look: &mut Look, rows: &[(String, String)]) {
     group(ui, "At the top", |ui| {
         let options =
             [(Banner::Suggestion, "Suggestion"), (Banner::Continue, "Continue watching"), (Banner::Off, "Nothing")];
         tiles(ui, 66.0, &options, look.banner, |ui, rect, option| draw_banner(ui, rect, *option), |b| look.banner = b);
         if look.banner == Banner::Suggestion {
             option(ui, &mut look.banner_turns, "Go on to the next one by itself");
+        }
+    });
+    group(ui, "Rows", |ui| arrange_rows(ui, look, rows));
+}
+
+fn titles(ui: &mut Ui, look: &mut Look, has_seerr: bool) {
+    group(ui, if has_seerr { "On the home page and Discover" } else { "On the home page" }, |ui| {
+        let options =
+            [(RowStyle::Line, "Rows"), (RowStyle::WideLine, "Wide rows"), (RowStyle::Grid, "Grid"), (RowStyle::List, "List")];
+        for line in options.chunks(3) {
+            tiles(ui, 58.0, line, look.rows_as, |ui, rect, option| draw_rows(ui, rect, *option), |s| look.rows_as = s);
+        }
+    });
+    group(ui, "In libraries and other lists", |ui| {
+        let options = [
+            (ListStyle::Grid, "Grid"),
+            (ListStyle::Wide, "Wide grid"),
+            (ListStyle::Wall, "Posters only"),
+            (ListStyle::List, "List"),
+            (ListStyle::Carousel, "Carousel"),
+        ];
+        for line in options.chunks(3) {
+            tiles(ui, 58.0, line, look.lists_as, |ui, rect, option| draw_list(ui, rect, *option), |s| look.lists_as = s);
         }
     });
     group(ui, "Poster size", |ui| {
@@ -91,7 +116,6 @@ fn layout(ui: &mut Ui, look: &mut Look, rows: &[(String, String)], has_seerr: bo
     if has_seerr {
         group(ui, "Titles to request", |ui| option(ui, &mut look.glances, "Show a preview when the mouse rests on one"));
     }
-    group(ui, "Rows", |ui| arrange_rows(ui, look, rows));
 }
 
 fn option(ui: &mut Ui, on: &mut bool, text: &str) {
@@ -224,6 +248,72 @@ fn draw_posters(ui: &Ui, rect: Rect, size: CardSize) {
         CardSize::Large => 28.0,
     };
     posters(ui, rect, rect.center().y - width * 0.75, width, theme::surface_hover());
+}
+
+/// Small pictures with these sizes, on as many lines as there is room for. `lines` is for
+/// the text next to them.
+fn pictures(ui: &Ui, rect: Rect, size: egui::Vec2, gap: f32, lines: bool) {
+    let painter = ui.painter().with_clip_rect(rect.shrink(1.0).intersect(ui.clip_rect()));
+    painter.rect_filled(rect, 8.0, theme::surface());
+    let mut y = rect.min.y + 8.0;
+    while y < rect.max.y - 2.0 {
+        let mut x = rect.min.x + 9.0;
+        while x < rect.max.x {
+            painter.rect_filled(Rect::from_min_size(pos2(x, y), size), 3.0, theme::surface_hover());
+            if lines {
+                let line = |down: f32, width: f32, color| {
+                    let at = pos2(x + size.x + 7.0, y + down);
+                    painter.rect_filled(Rect::from_min_size(at, vec2(width, 3.0)), 1.5, color);
+                };
+                line(2.0, 30.0, theme::MUTED);
+                line(8.0, rect.max.x - x - size.x - 18.0, theme::surface_hover());
+                break;
+            }
+            x += size.x + gap;
+        }
+        y += size.y + gap;
+    }
+}
+
+fn draw_rows(ui: &Ui, rect: Rect, style: RowStyle) {
+    match style {
+        RowStyle::Line => {
+            ui.painter().rect_filled(rect, 8.0, theme::surface());
+            posters(ui, rect, rect.center().y - 16.0, 21.0, theme::surface_hover());
+        }
+        RowStyle::WideLine => {
+            ui.painter().rect_filled(rect, 8.0, theme::surface());
+            let clip = ui.painter().with_clip_rect(rect.shrink(1.0).intersect(ui.clip_rect()));
+            for n in 0..3 {
+                let at = pos2(rect.min.x + 9.0 + n as f32 * 47.0, rect.center().y - 12.0);
+                clip.rect_filled(Rect::from_min_size(at, vec2(42.0, 24.0)), 3.0, theme::surface_hover());
+            }
+        }
+        RowStyle::Grid => pictures(ui, rect, vec2(12.0, 18.0), 5.0, false),
+        RowStyle::List => pictures(ui, rect, vec2(10.0, 13.0), 4.0, true),
+    }
+}
+
+fn draw_list(ui: &Ui, rect: Rect, style: ListStyle) {
+    match style {
+        ListStyle::Grid => pictures(ui, rect, vec2(12.0, 18.0), 5.0, false),
+        ListStyle::Wide => pictures(ui, rect, vec2(32.0, 18.0), 5.0, false),
+        ListStyle::Wall => pictures(ui, rect, vec2(14.0, 21.0), 1.5, false),
+        ListStyle::List => pictures(ui, rect, vec2(10.0, 13.0), 4.0, true),
+        ListStyle::Carousel => {
+            ui.painter().rect_filled(rect, 8.0, theme::surface());
+            for (x, width, color) in [
+                (-39.0, 16.0, theme::surface_hover()),
+                (-20.0, 16.0, theme::surface_hover()),
+                (20.0, 16.0, theme::surface_hover()),
+                (39.0, 16.0, theme::surface_hover()),
+                (0.0, 26.0, theme::accent()),
+            ] {
+                let picture = Rect::from_center_size(rect.center() + vec2(x, 0.0), vec2(width, width * 1.5));
+                ui.painter().rect_filled(picture, 3.0, color);
+            }
+        }
+    }
 }
 
 fn draw_page(ui: &Ui, rect: Rect, (background, oled): (Background, bool)) {

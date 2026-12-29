@@ -10,11 +10,12 @@ use super::browse::SearchBox;
 use super::filters::filters;
 use super::theme::{self, Weight, font, icon_font};
 use super::widgets::{
-    CARD_TEXT, CardShape, PAGE_MARGIN, cover_image, error_notice, icon_text, notice, pill, primary_button, row, row_with_more, score_pills, segments,
-    section_title, text_block, title_banner,
+    CardShape, Form, PAGE_MARGIN, Text, text_below, text_beside, cover_image, error_notice, icon_text, notice, pill, primary_button, score_pills, segments,
+    section_title, title_banner,
 };
+use super::layouts::{self, Entry};
 use super::{Action, Cx};
-use crate::api::Item;
+use crate::api::{ImageRef, Item};
 use crate::couch;
 use crate::filter::{Filter, Length};
 use crate::seerr::{Availability, Kind, Quality, Seerr, Shelf, Shelved, Title};
@@ -44,38 +45,52 @@ fn availability_color(state: Availability) -> Color32 {
 }
 
 /// A clickable poster of something from Seerr, marked with whether it is there already.
-fn title_card(ui: &mut Ui, cx: &mut Cx, title: &Title, width: f32) {
-    let art_h = width / CardShape::Poster.aspect();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, art_h + CARD_TEXT), Sense::click());
+pub fn title_card(ui: &mut Ui, cx: &mut Cx, title: &Title, form: Form) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(form.size(), Sense::click());
+    couch::start_here_otherwise(&response);
     if !ui.is_rect_visible(rect) {
-        return;
+        return response;
     }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title.name()));
-    let art = Rect::from_min_size(rect.min, vec2(width, art_h));
+    let art = form.art(rect);
+    if let Text::Beside(_) = form.text {
+        let lit = response.hovered() || response.has_focus();
+        let mut facts = title_facts(title, None);
+        // The picture is too small for it.
+        if let Some(label) = state_label(title, false) {
+            facts = format!("{label}  ·  {facts}");
+        }
+        text_beside(ui, rect, art, lit, title.name(), &facts, title.overview.as_deref());
+    }
     let glyph = if title.media_type == Kind::Tv { icon::TELEVISION } else { icon::FILM_SLATE };
-    cover_image(ui, cx, art, title.poster().as_ref(), 10, glyph);
+    cover_image(ui, cx, art, title_picture(title, form.shape).as_ref(), 10, glyph);
     if response.hovered() || response.has_focus() {
         let stroke = egui::Stroke::new(2.0, theme::accent());
         ui.painter().rect_stroke(art, 10, stroke, egui::StrokeKind::Inside);
     }
     let state = title.availability();
-    if let Some(label) = state_label(title, false) {
+    if let Some(label) = state_label(title, false).filter(|_| !matches!(form.text, Text::Beside(_))) {
         let galley = ui.painter().layout_no_wrap(label, font(11.0, Weight::SemiBold), Color32::WHITE);
         let tag = Rect::from_min_size(art.min + vec2(8.0, 8.0), galley.size() + vec2(14.0, 8.0));
         ui.painter().rect_filled(tag, 6.0, availability_color(state));
         ui.painter().galley(tag.min + vec2(7.0, 4.0), galley, Color32::WHITE);
     }
-    let y = art.max.y + 9.0;
-    let used = text_block(ui, pos2(rect.min.x, y), width, 1, font(13.5, Weight::Medium), theme::TEXT, title.name()).y;
-    let at = pos2(rect.min.x, y + used + 2.0);
-    text_block(ui, at, width, 1, font(12.0, Weight::Regular), theme::MUTED, &kind_and_year(title));
-    let rests = if couch::without_mouse(ui.ctx()) { response.has_focus() } else { response.hovered() };
+    if form.text == Text::Below {
+        text_below(ui, art, title.name(), &kind_and_year(title));
+    }
+    let rests = if couch::without_mouse(ui.ctx()) { response.has_focus() } else { response.hovered() && ui.rect_contains_pointer(art) };
     if rests && cx.settings.look.glances {
         cx.glance.rest_on(ui.ctx(), title, art);
     }
-    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    if response.clicked() && form.opens {
         cx.actions.push(Action::OpenTitle(Box::new(title.clone())));
     }
+    response
+}
+
+pub fn title_picture(title: &Title, shape: CardShape) -> Option<ImageRef> {
+    if shape == CardShape::Landscape { title.backdrop().or_else(|| title.poster()) } else { title.poster() }
 }
 
 pub fn kind_and_year(title: &Title) -> String {
@@ -116,26 +131,16 @@ pub fn score_line(ui: &mut Ui, title: &Title, scores: Option<&Scores>, failed: b
 }
 
 pub fn title_row(ui: &mut Ui, cx: &mut Cx, heading: &str, titles: &[Title]) {
-    if titles.is_empty() {
-        return;
-    }
-    let width = CardShape::Poster.row_width(cx.settings.look.card_size);
-    row(ui, heading, |ui| cards(ui, cx, titles, width));
+    layouts::section(ui, cx, heading, false, CardShape::Poster, &entries(titles));
 }
 
-fn cards(ui: &mut Ui, cx: &mut Cx, titles: &[Title], width: f32) {
-    for t in titles {
-        ui.push_id((t.id, t.media_type == Kind::Tv), |ui| title_card(ui, cx, t, width));
-    }
+fn entries(titles: &[Title]) -> Vec<Entry<'_>> {
+    titles.iter().map(Entry::Title).collect()
 }
 
 /// The start of a shelf, whose heading opens all of it.
 fn shelf_row(ui: &mut Ui, cx: &mut Cx, shelf: Shelf, filter: Filter, titles: &[Title]) {
-    if titles.is_empty() {
-        return;
-    }
-    let width = CardShape::Poster.row_width(cx.settings.look.card_size);
-    if row_with_more(ui, shelf.name(), |ui| cards(ui, cx, titles, width)) {
+    if layouts::section(ui, cx, shelf.name(), true, CardShape::Poster, &entries(titles)) {
         cx.actions.push(Action::OpenShelf(shelf, filter));
     }
 }
@@ -150,7 +155,7 @@ fn title_grid(ui: &mut Ui, cx: &mut Cx, titles: &[Title]) {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(PAGE_MARGIN);
             for t in line {
-                ui.push_id((t.id, t.media_type == Kind::Tv), |ui| title_card(ui, cx, t, width));
+                ui.push_id((t.id, t.media_type == Kind::Tv), |ui| title_card(ui, cx, t, Form::new(CardShape::Poster, width)));
                 ui.add_space(COLUMN_GAP);
             }
         });
@@ -274,23 +279,25 @@ impl Requests {
             }
             return;
         }
+        if let (Tab::Mine, Some(titles)) = (self.tab, self.mine.value.as_ref().filter(|t| !t.is_empty())) {
+            ui.add_space(14.0);
+            let style = cx.settings.look.lists_as;
+            layouts::show(ui, cx, style, "mine", CardShape::Poster, titles.len(), &|n| titles.get(n).map(Entry::Title));
+            return;
+        }
         ScrollArea::vertical().auto_shrink(false).id_salt(("tab", self.tab as u8)).show(ui, |ui| {
             if main.is_loading() && main.value.is_none() {
                 ui.add_space(40.0);
                 ui.vertical_centered(|ui| ui.spinner());
             }
             match self.tab {
-                Tab::Mine => match self.mine.value.as_deref() {
-                    Some([]) => {
+                // The requests have a layout of their own, above.
+                Tab::Mine => {
+                    if self.mine.value.is_some() {
                         let hint = "Search above, or look under Discover for something to request.";
                         notice(ui, icon::PLUS_CIRCLE, "No requests yet", hint);
                     }
-                    Some(titles) => {
-                        ui.add_space(14.0);
-                        title_grid(ui, cx, titles);
-                    }
-                    None => {}
-                },
+                }
                 Tab::Discover => {
                     for (shelf, load) in Shelf::ALL.into_iter().zip(&self.shelves) {
                         shelf_row(ui, cx, shelf, self.filter, load.value.as_deref().unwrap_or(&[]));
@@ -397,26 +404,44 @@ impl ShelfPage {
                 Ok(all)
             });
         }
-        ScrollArea::vertical().auto_shrink(false).id_salt("shelf").show(ui, |ui| {
-            ui.add_space(14.0);
-            title_grid(ui, cx, &self.titles);
-            let near_end = ui.cursor().min.y < ui.clip_rect().max.y + 900.0;
-            if self.load.is_loading() {
-                ui.add_space(20.0);
-                ui.vertical_centered(|ui| ui.spinner());
-            } else if let Some(e) = self.load.error.clone() {
-                if error_notice(ui, &e) {
-                    self.load = Load::default();
-                    self.stale = std::mem::take(&mut self.replace);
+        ui.add_space(14.0);
+        let failed = self.load.error.clone().filter(|_| !self.load.is_loading());
+        let mut again = false;
+        if self.titles.is_empty() {
+            match failed {
+                Some(e) => again = error_notice(ui, &e),
+                None if self.more => {
+                    ui.vertical_centered(|ui| ui.spinner());
+                    // Where little passes the filter, the first pages can be empty.
+                    self.fetch_next(ui.ctx(), &seerr);
                 }
-            } else if near_end && self.more {
-                let page = self.pages + 1;
-                self.load.reload(ui.ctx(), move || seerr.shelf(shelf, filter, page));
-            } else if !self.more && self.titles.is_empty() {
-                notice(ui, icon::FUNNEL, "Nothing here", "No titles match these filters.");
+                None => notice(ui, icon::FUNNEL, "Nothing here", "No titles match these filters."),
             }
-            ui.add_space(32.0);
-        });
+        } else {
+            if failed.is_some() {
+                ui.horizontal(|ui| {
+                    ui.add_space(PAGE_MARGIN);
+                    ui.label(egui::RichText::new("Couldn't load more titles.").color(theme::WARN));
+                    again = ui.button("Try again").clicked();
+                });
+            }
+            let (titles, style) = (&self.titles, cx.settings.look.lists_as);
+            let wanted = layouts::show(ui, cx, style, ("shelf", self.filter), CardShape::Poster, titles.len(), &|n| titles.get(n).map(Entry::Title));
+            if wanted.end >= self.titles.len() && failed.is_none() {
+                self.fetch_next(ui.ctx(), &seerr);
+            }
+        }
+        if again {
+            self.load = Load::default();
+            self.stale = std::mem::take(&mut self.replace);
+        }
+    }
+
+    fn fetch_next(&mut self, ctx: &egui::Context, seerr: &Arc<Seerr>) {
+        if self.more && !self.load.is_loading() {
+            let (s, shelf, filter, page) = (seerr.clone(), self.shelf, self.filter, self.pages + 1);
+            self.load.reload(ctx, move || s.shelf(shelf, filter, page));
+        }
     }
 }
 

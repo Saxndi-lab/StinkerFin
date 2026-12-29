@@ -7,9 +7,11 @@ Removed, and Known limits. The release pages of versions before 0.5.0 were added
 ## 0.5.5 (2026-12-29)
 
 ### Added
+- Layouts, under "Titles" in the "Customize" menu. Libraries, your requests and the lists behind "See all" can be a grid, a grid of wide pictures, posters only, a list with descriptions, or a carousel. The rows of the home page and "Discover" can scroll sideways as before, also with wide pictures, or be a grid or a list.
 - Filters for release date, rating and run time, on "Discover", in the lists behind "See all", and in your libraries. They work together with the genre and the order in a library. "Trending" can't be filtered by run time, because Seerr doesn't say how long those titles are.
 
 ### Changed
+- The "Customize" menu has three tabs: "Home page", "Titles" and "Colors".
 - The preview of a title to request shows after 1 second instead of 2.
 
 ## 0.5.4 (2026-12-29)

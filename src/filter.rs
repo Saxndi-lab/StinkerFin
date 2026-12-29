@@ -4,7 +4,7 @@ use std::time::SystemTime;
 
 use crate::offline::timestamp;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Released {
     #[default]
     Any,
@@ -59,7 +59,7 @@ fn this_year() -> i32 {
     timestamp(SystemTime::now()).get(..4).and_then(|y| y.parse().ok()).unwrap_or(2026)
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Length {
     #[default]
     Any,
@@ -98,7 +98,7 @@ impl Length {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Filter {
     pub released: Released,
     /// Out of 10. 0 is for all.

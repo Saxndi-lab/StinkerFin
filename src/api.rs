@@ -449,6 +449,8 @@ pub struct LibraryQuery {
     pub favorites: bool,
     pub genre: Option<String>,
     pub filter: Filter,
+    /// Whether to say what each title is about too.
+    pub detailed: bool,
 }
 
 impl LibraryQuery {
@@ -857,7 +859,7 @@ impl Client {
             ("sortOrder", order),
             ("startIndex", &start),
             ("limit", &limit),
-            ("fields", "PrimaryImageAspectRatio"),
+            ("fields", if q.detailed { ITEM_FIELDS } else { "PrimaryImageAspectRatio" }),
             ("enableImageTypes", "Primary,Backdrop,Thumb"),
             ("imageTypeLimit", "1"),
         ];

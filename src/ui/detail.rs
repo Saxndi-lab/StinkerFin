@@ -7,7 +7,7 @@ use egui_phosphor::regular as icon;
 
 use super::theme::{self, Weight, font, icon_font};
 use super::widgets::{
-    CardShape, PAGE_MARGIN, card_row, cover_image, error_notice, icon_toggle, pill, placeholder_icon,
+    CardShape, PAGE_MARGIN, card_row, cover_image, error_notice, icon_toggle, item_facts, pill, placeholder_icon,
     primary_button, progress_bar, row, score_pills, text_block, title_banner,
 };
 use super::{Action, Cx};
@@ -179,7 +179,7 @@ impl Detail {
                     }
                 }
                 ui.label(egui::RichText::new(&item.name).font(font(34.0, Weight::Bold)));
-                ui.label(egui::RichText::new(facts(&item, self.scores.value.as_ref().is_some_and(|s| s.imdb.is_some()))).font(font(14.0, Weight::Medium)).color(theme::MUTED));
+                ui.label(egui::RichText::new(item_facts(&item, self.scores.value.as_ref().is_some_and(|s| s.imdb.is_some()))).font(font(14.0, Weight::Medium)).color(theme::MUTED));
                 self.score_pills(ui);
                 if let Some(source) = item.media_sources.first() {
                     ui.horizontal_wrapped(|ui| {
@@ -569,7 +569,7 @@ fn episode_row(ui: &mut Ui, cx: &mut Cx, e: &Item, choice: &TrackChoice) {
     }
 }
 
-fn minutes(secs: f64) -> String {
+pub fn minutes(secs: f64) -> String {
     let m = (secs / 60.0).round() as u64;
     match (m / 60, m % 60) {
         (0, 0) => String::new(),
@@ -614,21 +614,6 @@ fn file_facts(source: &MediaSource) -> Vec<(&'static str, String)> {
 pub fn format_size(bytes: i64) -> String {
     let mb = bytes as f64 / 1024.0 / 1024.0;
     if mb < 1000.0 { format!("{mb:.0} MB") } else { format!("{:.1} GB", mb / 1024.0) }
-}
-
-fn facts(item: &Item, has_imdb: bool) -> String {
-    let mut out: Vec<String> = vec![];
-    if item.kind == "Episode" {
-        out.extend(item.episode_code());
-    }
-    out.extend(item.production_year.map(|y| y.to_string()));
-    out.push(minutes(item.runtime_secs()));
-    out.extend(item.official_rating.clone());
-    // From TMDB or IMDb, depending on the server.
-    out.extend(item.community_rating.filter(|_| !has_imdb).map(|r| format!("★ {r:.1}")));
-    out.extend(item.genres.iter().take(3).cloned());
-    out.retain(|s| !s.is_empty());
-    out.join("  ·  ")
 }
 
 /// Short labels such as "4K", "Dolby Vision" or "TrueHD 7.1".

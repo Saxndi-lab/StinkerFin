@@ -9,9 +9,10 @@ use egui_phosphor::regular as icon;
 use super::filters::filters;
 use super::theme::{self, Weight, font};
 use super::widgets::{
-    CARD_TEXT, CardShape, PAGE_MARGIN, Place, banner_art, banner_height, banner_shade, card, card_in, card_row, cover_image_from_top,
-    error_notice, fading_image, icon_button, icon_text, notice, placeholder_icon, primary_button, row, skeleton_row, text_block,
+    CardShape, PAGE_MARGIN, Place, banner_art, banner_height, banner_shade, card_row, cover_image_from_top,
+    error_notice, fading_image, icon_button, icon_text, notice, placeholder_icon, primary_button, skeleton_row, text_block,
 };
+use super::layouts::{self, Entry};
 use super::{Action, Cx, look, requests};
 use crate::api::{Client, Ideas, Item, ItemList, LibraryQuery, SortBy, unreachable};
 use crate::couch;
@@ -207,29 +208,22 @@ impl Home {
             match id {
                 BECAUSE => {
                     for (name, items) in &ideas.because {
-                        card_row(ui, cx, &format!("Because you watched {name}"), items, None);
+                        items_section(ui, cx, &format!("Because you watched {name}"), items, None);
                     }
                 }
                 GENRES => {
                     for (genre, items) in &ideas.genres {
-                        card_row(ui, cx, &format!("More {genre}"), items, None);
+                        items_section(ui, cx, &format!("More {genre}"), items, None);
                     }
                 }
-                BEST => card_row(ui, cx, "Top rated, not seen yet", &ideas.best, None),
+                BEST => items_section(ui, cx, "Top rated, not seen yet", &ideas.best, None),
                 _ => {}
             }
         }
         if id == NEXT_UP {
             let items = shown_next(&self.next_up, cx).unwrap_or_default();
-            if !items.is_empty() {
-                let shape = CardShape::Landscape;
-                let width = shape.row_width(size);
-                row(ui, "Next up", |ui| {
-                    for item in items {
-                        ui.push_id(&item.id, |ui| card_in(ui, cx, item, shape, width, Place::NextUp));
-                    }
-                });
-            }
+            let entries: Vec<_> = items.into_iter().map(|i| Entry::Item(i, Place::NextUp)).collect();
+            layouts::section(ui, cx, "Next up", false, CardShape::Landscape, &entries);
             return;
         }
         let (title, load, shape) = match id {
@@ -240,7 +234,7 @@ impl Home {
             },
         };
         match &load.value {
-            Some(items) => card_row(ui, cx, &title, items, shape),
+            Some(items) => items_section(ui, cx, &title, items, shape),
             None if load.is_loading() => skeleton_row(ui, &title, shape.unwrap_or(CardShape::Poster), size),
             None => {}
         }
@@ -320,6 +314,12 @@ impl Home {
             cx.actions.push(Action::SaveSettings);
         }
     }
+}
+
+fn items_section(ui: &mut Ui, cx: &mut Cx, title: &str, items: &[Item], shape: Option<CardShape>) {
+    let Some(first) = items.first() else { return };
+    let entries: Vec<_> = items.iter().map(|i| Entry::Item(i, Place::Elsewhere)).collect();
+    layouts::section(ui, cx, title, false, shape.unwrap_or_else(|| CardShape::for_item(first)), &entries);
 }
 
 /// Whether this is the user doing something, more than moving the mouse.
@@ -493,6 +493,7 @@ impl Library {
                 favorites: false,
                 genre: None,
                 filter: Filter::default(),
+                detailed: false,
             },
             pages: HashMap::new(),
             total: None,
@@ -512,6 +513,7 @@ impl Library {
                 favorites: true,
                 genre: None,
                 filter: Filter::default(),
+                detailed: false,
             },
             pages: HashMap::new(),
             total: None,
@@ -563,6 +565,7 @@ impl Library {
 
         ui.add_space(24.0);
         let before = self.query.clone();
+        self.query.detailed = cx.settings.look.lists_as.has_text();
         // In a narrow window, they get a line of their own.
         let below = ui.available_width() < 1240.0;
         ui.horizontal(|ui| {
@@ -633,64 +636,15 @@ impl Library {
         self.grid(ui, cx);
     }
 
-    /// Lays out only the rows on screen, so size doesn't matter: a library of
-    /// 50,000 titles scrolls like one of 50.
     fn grid(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let shape = self
-            .pages
-            .get(&0)
-            .and_then(|p| p.value.as_ref())
-            .and_then(|l| l.items.first())
-            .map_or(CardShape::Poster, CardShape::for_item);
-        let gap = 20.0;
-        let target = shape.row_width(cx.settings.look.card_size);
-        let width = ui.available_width() - 2.0 * PAGE_MARGIN;
-        let columns = ((width + gap) / (target + gap)).floor().max(2.0) as usize;
-        let card_w = (width - gap * (columns - 1) as f32) / columns as f32;
-        let row_h = card_w / shape.aspect() + CARD_TEXT;
-        let count = self.total.unwrap_or(columns * 4);
-        let mut wanted = 0..0;
+        let first = self.pages.get(&0).and_then(|p| p.value.as_ref()).and_then(|l| l.items.first());
+        let shape = first.map_or(CardShape::Poster, CardShape::for_item);
         let size = self.page_size();
-
-        ui.spacing_mut().item_spacing.y = 16.0;
-        ScrollArea::vertical().id_salt(("grid", self.generation)).auto_shrink(false).show_rows(
-            ui,
-            row_h,
-            count.div_ceil(columns),
-            |ui, rows| {
-                let screen = rows.len();
-                let ahead = rows.start.saturating_sub(screen)..rows.end + screen;
-                wanted = (ahead.start * columns).min(count) / size..(ahead.end * columns).min(count).div_ceil(size);
-                let item = |index: usize| self.pages.get(&(index / size))?.value.as_ref()?.items.get(index % size);
-                // The rows that come next already get their pictures. Those on screen are asked
-                // for last, which puts them first.
-                for row in [rows.start.saturating_sub(1), rows.end] {
-                    for item in (row * columns..((row + 1) * columns).min(count)).filter_map(item) {
-                        super::widgets::fetch_picture(ui, cx, item, shape, card_w);
-                    }
-                }
-                for row in rows {
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.add_space(PAGE_MARGIN);
-                        for index in (row * columns..(row + 1) * columns).take_while(|i| *i < count) {
-                            match item(index) {
-                                Some(item) => {
-                                    ui.push_id(index, |ui| card(ui, cx, item, shape, card_w));
-                                }
-                                None => {
-                                    let (r, _) =
-                                        ui.allocate_exact_size(vec2(card_w, row_h), egui::Sense::hover());
-                                    let art = r.with_max_y(r.max.y - CARD_TEXT);
-                                    ui.painter().rect_filled(art, 10.0, theme::surface());
-                                }
-                            }
-                            ui.add_space(gap);
-                        }
-                    });
-                }
-            },
-        );
+        let item = |n: usize| self.pages.get(&(n / size))?.value.as_ref()?.items.get(n % size);
+        let entry = |n: usize| item(n).map(|i| Entry::Item(i, Place::Elsewhere));
+        let (style, count) = (cx.settings.look.lists_as, self.total.unwrap_or(30));
+        let wanted = layouts::show(ui, cx, style, ("library", self.generation), shape, count, &entry);
+        let wanted = wanted.start / size..wanted.end.div_ceil(size);
         // What was only passed on the way isn't worth waiting for.
         self.pages.retain(|n, p| *n == 0 || p.value.is_some() || !p.is_loading() || wanted.contains(n));
         for page in wanted {

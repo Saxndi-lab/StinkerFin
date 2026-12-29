@@ -16,6 +16,40 @@ pub enum Banner {
     Off,
 }
 
+/// How the titles of a row on the home page and under "Discover" are laid out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RowStyle {
+    /// One line that scrolls sideways.
+    #[default]
+    Line,
+    /// The same with wide pictures.
+    WideLine,
+    Grid,
+    List,
+}
+
+/// How a library, or another list with a page of its own, is laid out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ListStyle {
+    #[default]
+    Grid,
+    /// A grid of wide pictures.
+    Wide,
+    /// Nothing but posters, close to each other.
+    Wall,
+    /// One below the other, with what they are about.
+    List,
+    /// One large poster with its neighbours on both sides.
+    Carousel,
+}
+
+impl ListStyle {
+    /// Whether it says what the titles are about.
+    pub fn has_text(self) -> bool {
+        matches!(self, Self::List | Self::Carousel)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CardSize {
     Small,
@@ -52,6 +86,8 @@ pub struct Look {
     /// In the user's order. Rows that aren't listed come after these.
     pub rows: Vec<HomeRow>,
     pub card_size: CardSize,
+    pub rows_as: RowStyle,
+    pub lists_as: ListStyle,
     pub accent: [u8; 3],
     pub background: Background,
     /// Makes `Background::Black` black all over, for screens whose black pixels are off.
@@ -66,6 +102,8 @@ impl Default for Look {
             glances: true,
             rows: vec![],
             card_size: CardSize::default(),
+            rows_as: RowStyle::default(),
+            lists_as: ListStyle::default(),
             accent: [157, 123, 255],
             background: Background::default(),
             oled: false,

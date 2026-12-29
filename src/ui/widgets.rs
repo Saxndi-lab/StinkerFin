@@ -240,20 +240,86 @@ pub enum Place {
 }
 
 pub fn card_in(ui: &mut Ui, cx: &mut Cx, item: &Item, shape: CardShape, width: f32, place: Place) {
-    let art_h = width / shape.aspect();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, art_h + CARD_TEXT), Sense::click());
+    item_card(ui, cx, item, place, Form::new(shape, width));
+}
+
+/// Where a card has its text.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Text {
+    Below,
+    Nowhere,
+    /// Next to the picture, with more of it. The card is this wide with it.
+    Beside(f32),
+}
+
+#[derive(Clone, Copy)]
+pub struct Form {
+    pub shape: CardShape,
+    /// Of the picture.
+    pub width: f32,
+    pub text: Text,
+    /// Whether a click opens the title. If not, it is up to the caller.
+    pub opens: bool,
+}
+
+impl Form {
+    pub fn new(shape: CardShape, width: f32) -> Self {
+        Self { shape, width, text: Text::Below, opens: true }
+    }
+
+    fn picture(&self) -> Vec2 {
+        vec2(self.width, self.width / self.shape.aspect())
+    }
+
+    pub fn size(&self) -> Vec2 {
+        let picture = self.picture();
+        match self.text {
+            Text::Below => picture + vec2(0.0, CARD_TEXT),
+            Text::Nowhere => picture,
+            Text::Beside(width) => vec2(width, picture.y),
+        }
+    }
+
+    /// Where the picture is on a card.
+    pub fn art(&self, card: Rect) -> Rect {
+        Rect::from_min_size(card.min, self.picture())
+    }
+}
+
+/// The text of a card that has it next to the picture.
+pub fn text_beside(ui: &Ui, card: Rect, art: Rect, lit: bool, title: &str, facts: &str, overview: Option<&str>) {
+    let (x, width) = (art.max.x + 20.0, card.max.x - art.max.x - 40.0);
+    if lit {
+        ui.painter().rect_filled(card, RADIUS, theme::surface());
+    }
+    let line = 20.0;
+    let rows = ((card.height() - 64.0) / line).floor().clamp(0.0, 5.0) as usize;
+    let mut y = card.min.y + 8.0;
+    y += text_block(ui, pos2(x, y), width, 1, font(17.0, Weight::SemiBold), theme::TEXT, title).y + 3.0;
+    y += text_block(ui, pos2(x, y), width, 1, font(13.0, Weight::Medium), theme::MUTED, facts).y + 7.0;
+    if let Some(text) = overview.filter(|_| rows > 0) {
+        text_block(ui, pos2(x, y), width.min(900.0), rows, font(13.5, Weight::Regular), theme::TEXT.gamma_multiply(0.85), text);
+    }
+}
+
+pub fn item_card(ui: &mut Ui, cx: &mut Cx, item: &Item, place: Place, form: Form) -> Response {
+    let (rect, response) = ui.allocate_exact_size(form.size(), Sense::click());
     couch::start_here_otherwise(&response);
     if !ui.is_rect_visible(rect) {
-        return;
+        return response;
     }
     couch::has_outline(&response);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} {}", item.card_title(), item.card_subtitle()))
     });
-    let art = Rect::from_min_size(rect.min, vec2(width, art_h));
+    let art = form.art(rect);
     let active = response.hovered() || response.has_focus();
+    if let Text::Beside(_) = form.text {
+        let facts = item_facts(item, false);
+        text_beside(ui, rect, art, active, item.card_title(), &facts, item.overview.as_deref());
+    }
     let hover = ui.ctx().animate_bool_with_time(response.id, active, 0.12);
-    cover_image(ui, cx, art, picture(item, shape).as_ref(), RADIUS, placeholder_icon(item));
+    cover_image(ui, cx, art, picture(item, form.shape).as_ref(), RADIUS, placeholder_icon(item));
 
     let mut played_from_button = false;
     if hover > 0.0 {
@@ -264,7 +330,7 @@ pub fn card_in(ui: &mut Ui, cx: &mut Cx, item: &Item, shape: CardShape, width: f
             Stroke::new(2.0, theme::accent().gamma_multiply(hover)),
             StrokeKind::Inside,
         );
-        if item.is_playable() {
+        if item.is_playable() && form.opens {
             let hit = Rect::from_center_size(art.center(), Vec2::splat(52.0));
             let over = ui.rect_contains_pointer(hit);
             let color = if over { theme::accent() } else { Color32::from_black_alpha(170) };
@@ -284,19 +350,18 @@ pub fn card_in(ui: &mut Ui, cx: &mut Cx, item: &Item, shape: CardShape, width: f
         progress_bar(ui, art, p);
     }
 
-    let mut y = art.max.y + 9.0;
-    y += text_block(ui, pos2(rect.min.x, y), width, 1, font(13.5, Weight::Medium), theme::TEXT, item.card_title()).y;
-    let subtitle = item.card_subtitle();
-    text_block(ui, pos2(rect.min.x, y + 2.0), width, 1, font(12.0, Weight::Regular), theme::MUTED, &subtitle);
+    if form.text == Text::Below {
+        text_below(ui, art, item.card_title(), &item.card_subtitle());
+    }
 
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     if played_from_button {
         cx.actions.push(Action::Play(item.clone(), None, Default::default()));
-    } else if response.clicked() {
+    } else if response.clicked() && form.opens {
         cx.actions.push(Action::Open(item.clone()));
     }
     if item.kind == "Person" {
-        return;
+        return response;
     }
     let mut menu = egui::Popup::context_menu(&response);
     if couch::wants_menu(&response) {
@@ -311,6 +376,29 @@ pub fn card_in(ui: &mut Ui, cx: &mut Cx, item: &Item, shape: CardShape, width: f
             cx.actions.push(Action::NotNext(item.clone()));
         }
     });
+    response
+}
+
+pub fn text_below(ui: &Ui, art: Rect, title: &str, subtitle: &str) {
+    let mut y = art.max.y + 9.0;
+    y += text_block(ui, pos2(art.min.x, y), art.width(), 1, font(13.5, Weight::Medium), theme::TEXT, title).y;
+    text_block(ui, pos2(art.min.x, y + 2.0), art.width(), 1, font(12.0, Weight::Regular), theme::MUTED, subtitle);
+}
+
+/// Episode, year, length, age rating, score and genres.
+pub fn item_facts(item: &Item, has_imdb: bool) -> String {
+    let mut out: Vec<String> = vec![];
+    if item.kind == "Episode" {
+        out.extend(item.episode_code());
+    }
+    out.extend(item.production_year.map(|y| y.to_string()));
+    out.push(super::detail::minutes(item.runtime_secs()));
+    out.extend(item.official_rating.clone());
+    // From TMDB or IMDb, depending on the server.
+    out.extend(item.community_rating.filter(|_| !has_imdb).map(|r| format!("★ {r:.1}")));
+    out.extend(item.genres.iter().take(3).cloned());
+    out.retain(|s| !s.is_empty());
+    out.join("  ·  ")
 }
 
 fn menu_button(ui: &mut Ui, glyph: &str, label: &str) -> Response {
@@ -439,7 +527,7 @@ fn any_row(ui: &mut Ui, title: &str, has_more: bool, content: impl FnOnce(&mut U
 }
 
 /// A row's title with "See all" next to it, both one button.
-fn title_link(ui: &mut Ui, title: &str) -> bool {
+pub fn title_link(ui: &mut Ui, title: &str) -> bool {
     let name = ui.painter().layout_no_wrap(title.to_owned(), font(18.0, Weight::SemiBold), theme::TEXT);
     let all = icon_text("", "See all", 13.0, Weight::Medium);
     let all = ui.painter().layout_job(all);

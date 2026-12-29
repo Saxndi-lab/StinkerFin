@@ -4,6 +4,7 @@ pub mod detail;
 pub mod downloads;
 pub mod filters;
 pub mod glance;
+pub mod layouts;
 pub mod login;
 pub mod look;
 pub mod offline;

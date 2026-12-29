@@ -85,6 +85,8 @@ The rows stay the same until you finish watching something else.
 
 A right-click on a title in "Next up" can remove it from there. Jellyfin has no such function, so the app remembers it on this PC only. The show comes back once you watch on, or with the button in Settings > Browsing.
 
+Under "Titles", the same menu changes how titles are laid out: as a grid, wide pictures, posters only, a list with descriptions, or a carousel, which the mouse wheel and the arrow keys turn. The rows of the home page can be a grid or a list too.
+
 Libraries can be filtered by genre, release date, rating and run time, and so can the lists to request from.
 
 In a large library, "Scroll speed" in Settings > Browsing makes the mouse wheel and touchpad go up to 8 times as far.
