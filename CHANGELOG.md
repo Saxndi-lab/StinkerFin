@@ -2,7 +2,7 @@
 
 What changed for people who use the app, newest version first. The section of a version is
 the text of its release page. Headings, where there is something to say: Added, Changed, Fixed,
-Removed, and Known limits.
+Removed, and Known limits. Versions before 0.5.0 have no release page of their own.
 
 ## 0.5.0 (2026-12-28)
 
