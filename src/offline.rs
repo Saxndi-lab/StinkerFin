@@ -231,7 +231,7 @@ fn settle(ticks: i64, runtime: i64) -> (i64, bool) {
 }
 
 /// Such as "2026-12-27T18:30:05.0000000Z", which sorts by time.
-fn timestamp(at: SystemTime) -> String {
+pub fn timestamp(at: SystemTime) -> String {
     let secs = at.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
     let (days, rest) = (secs / 86400, secs % 86400);
     // Counts in years from March, which end with the leap day.

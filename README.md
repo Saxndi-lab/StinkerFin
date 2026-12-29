@@ -85,6 +85,8 @@ The rows stay the same until you finish watching something else.
 
 A right-click on a title in "Next up" can remove it from there. Jellyfin has no such function, so the app remembers it on this PC only. The show comes back once you watch on, or with the button in Settings > Browsing.
 
+Libraries can be filtered by genre, release date, rating and run time, and so can the lists to request from.
+
 In a large library, "Scroll speed" in Settings > Browsing makes the mouse wheel and touchpad go up to 8 times as far.
 
 ## Requests with Seerr
@@ -92,7 +94,7 @@ In a large library, "Scroll speed" in Settings > Browsing makes the mouse wheel 
 1. In Seerr, copy the API key from Settings > General.
 2. In StinkerFin, enter the server address and that key in Settings > Seerr, and press Connect.
 
-"Requests" then appears in the sidebar, with what is trending and popular, anime included, under "Discover", and with your own requests. "See all" opens a whole list, and resting the mouse on a title for 2 seconds shows its description and scores, unless you switch that off in "Customize". Searches also list titles that aren't in your library. When you request something, you can pick one of the quality profiles that Radarr or Sonarr offers through Seerr. "Default" leaves the choice to Seerr. 4K servers set up in Seerr are listed too. Seerr lets only administrators and users with its "Advanced Requests" permission choose a profile, and 4K needs its own permission. Everyone else sees just what they may use.
+"Requests" then appears in the sidebar, with what is trending and popular, anime included, under "Discover", and with your own requests. "See all" opens a whole list, and resting the mouse on a title for a second shows its description and scores, unless you switch that off in "Customize". Searches also list titles that aren't in your library. When you request something, you can pick one of the quality profiles that Radarr or Sonarr offers through Seerr. "Default" leaves the choice to Seerr. 4K servers set up in Seerr are listed too. Seerr lets only administrators and users with its "Advanced Requests" permission choose a profile, and 4K needs its own permission. Everyone else sees just what they may use.
 
 Requests are made as the Seerr user linked to your Jellyfin account, so your limits and approvals apply. If there is no such user, they are made as the owner of the key. The key gives full control of Seerr. It is encrypted for your Windows account. Posters on these pages come from image.tmdb.org.
 

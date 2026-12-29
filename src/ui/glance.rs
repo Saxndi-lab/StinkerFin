@@ -12,9 +12,9 @@ use crate::tasks::Load;
 use crate::web::Scores;
 
 /// How long the mouse rests on a poster until this shows, in seconds.
-const REST: f64 = 2.0;
+const REST: f64 = 1.0;
 /// Sooner than that, so that everything is there by then, but not for every poster on the way.
-const FETCH: f64 = 0.5;
+const FETCH: f64 = 0.25;
 const WIDTH: f32 = 440.0;
 const GAP: f32 = 12.0;
 
@@ -73,6 +73,9 @@ pub fn show(ctx: &Context, cx: &mut Cx) {
         glance.scores.look_up(ctx, move || Ok(title_scores(&s, &title, &key)));
     }
     glance.scores.poll();
+    if let Some(backdrop) = title.backdrop() {
+        cx.images.get(ctx, cx.client, &backdrop, WIDTH * ctx.pixels_per_point());
+    }
     if rested < REST {
         return;
     }

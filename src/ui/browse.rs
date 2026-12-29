@@ -6,6 +6,7 @@ use std::sync::Arc;
 use egui::{ScrollArea, Ui, vec2};
 use egui_phosphor::regular as icon;
 
+use super::filters::filters;
 use super::theme::{self, Weight, font};
 use super::widgets::{
     CARD_TEXT, CardShape, PAGE_MARGIN, Place, banner_art, banner_height, banner_shade, card, card_in, card_row, cover_image_from_top,
@@ -14,6 +15,7 @@ use super::widgets::{
 use super::{Action, Cx, look, requests};
 use crate::api::{Client, Ideas, Item, ItemList, LibraryQuery, SortBy, unreachable};
 use crate::couch;
+use crate::filter::Filter;
 use crate::config::Banner;
 use crate::player::format_time;
 use crate::seerr::{Availability, Title};
@@ -490,6 +492,7 @@ impl Library {
                 unplayed: false,
                 favorites: false,
                 genre: None,
+                filter: Filter::default(),
             },
             pages: HashMap::new(),
             total: None,
@@ -508,6 +511,7 @@ impl Library {
                 unplayed: false,
                 favorites: true,
                 genre: None,
+                filter: Filter::default(),
             },
             pages: HashMap::new(),
             total: None,
@@ -531,12 +535,17 @@ impl Library {
         }
     }
 
+    fn page_size(&self) -> usize {
+        // Low enough to count with.
+        if self.query.is_whole() { usize::MAX / 1000 } else { PAGE_SIZE }
+    }
+
     fn fetch(&mut self, ctx: &egui::Context, client: &Arc<Client>, page: usize) {
-        let (c, q) = (client.clone(), self.query.clone());
+        let (c, q, size) = (client.clone(), self.query.clone(), self.page_size());
         self.pages
             .entry(page)
             .or_default()
-            .look_up(ctx, move || c.library_page(&q, page * PAGE_SIZE, PAGE_SIZE));
+            .look_up(ctx, move || c.library_page(&q, page * size, size));
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
@@ -554,6 +563,8 @@ impl Library {
 
         ui.add_space(24.0);
         let before = self.query.clone();
+        // In a narrow window, they get a line of their own.
+        let below = ui.available_width() < 1240.0;
         ui.horizontal(|ui| {
             ui.add_space(PAGE_MARGIN);
             ui.heading(&self.title);
@@ -561,9 +572,9 @@ impl Library {
                 ui.label(egui::RichText::new(n.to_string()).font(font(16.0, Weight::Medium)).color(theme::MUTED));
             }
             // With an id of their own, they are still the same without the number before them.
-            let filters = egui::UiBuilder::new().id_salt("filters");
-            let filters = filters.layout(egui::Layout::right_to_left(egui::Align::Center));
-            ui.scope_builder(filters, |ui| {
+            let right = egui::UiBuilder::new().id_salt("filters");
+            let right = right.layout(egui::Layout::right_to_left(egui::Align::Center));
+            ui.scope_builder(right, |ui| {
                 ui.add_space(PAGE_MARGIN);
                 egui::ComboBox::from_id_salt("sort")
                     .selected_text(self.query.sort.label())
@@ -584,12 +595,22 @@ impl Library {
                             }
                         });
                 }
+                if self.query.can_filter() && !below {
+                    filters(ui, &mut self.query.filter, true);
+                }
                 if self.query.parent.is_some() {
                     ui.toggle_value(&mut self.query.favorites, icon_text(icon::HEART, "Favorites", 14.0, Weight::Medium));
                     ui.toggle_value(&mut self.query.unplayed, icon_text(icon::EYE_SLASH, "Unwatched", 14.0, Weight::Medium));
                 }
             });
         });
+        if self.query.can_filter() && below {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                ui.set_max_height(40.0);
+                ui.add_space(PAGE_MARGIN);
+                filters(ui, &mut self.query.filter, true);
+            });
+        }
         if self.query != before {
             self.pages.clear();
             self.total = None;
@@ -629,6 +650,7 @@ impl Library {
         let row_h = card_w / shape.aspect() + CARD_TEXT;
         let count = self.total.unwrap_or(columns * 4);
         let mut wanted = 0..0;
+        let size = self.page_size();
 
         ui.spacing_mut().item_spacing.y = 16.0;
         ScrollArea::vertical().id_salt(("grid", self.generation)).auto_shrink(false).show_rows(
@@ -638,8 +660,8 @@ impl Library {
             |ui, rows| {
                 let screen = rows.len();
                 let ahead = rows.start.saturating_sub(screen)..rows.end + screen;
-                wanted = (ahead.start * columns).min(count) / PAGE_SIZE..(ahead.end * columns).min(count).div_ceil(PAGE_SIZE);
-                let item = |index: usize| self.pages.get(&(index / PAGE_SIZE))?.value.as_ref()?.items.get(index % PAGE_SIZE);
+                wanted = (ahead.start * columns).min(count) / size..(ahead.end * columns).min(count).div_ceil(size);
+                let item = |index: usize| self.pages.get(&(index / size))?.value.as_ref()?.items.get(index % size);
                 // The rows that come next already get their pictures. Those on screen are asked
                 // for last, which puts them first.
                 for row in [rows.start.saturating_sub(1), rows.end] {

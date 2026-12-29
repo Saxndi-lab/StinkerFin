@@ -2,6 +2,7 @@ pub mod browse;
 pub mod cast;
 pub mod detail;
 pub mod downloads;
+pub mod filters;
 pub mod glance;
 pub mod login;
 pub mod look;
@@ -19,6 +20,7 @@ use crate::api::{Client, Item, TrackChoice};
 use crate::cast::Device;
 use crate::config::Settings;
 use crate::discord::Status;
+use crate::filter::Filter;
 use crate::images::Images;
 use crate::offline::Offline;
 use crate::seerr::{Seerr, Shelf, Title};
@@ -43,7 +45,7 @@ pub enum Action {
     /// A title from Seerr, which may not be in the library.
     OpenTitle(Box<Title>),
     /// All of a list from Seerr.
-    OpenShelf(Shelf),
+    OpenShelf(Shelf, Filter),
     /// Connect to a device to play on, or leave the current one.
     Cast(Option<Device>),
     /// Watch together: start a group with this name, or join one by its id.

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::APP_NAME;
+use crate::filter::{Filter, Length};
 
 /// Marks an address as a file on this PC.
 pub const LOCAL: &str = "local:";
@@ -447,6 +448,19 @@ pub struct LibraryQuery {
     pub unplayed: bool,
     pub favorites: bool,
     pub genre: Option<String>,
+    pub filter: Filter,
+}
+
+impl LibraryQuery {
+    /// Whether the titles have a release date, a rating and a length to go by.
+    pub fn can_filter(&self) -> bool {
+        matches!(self.collection_type.as_deref(), None | Some("movies" | "tvshows" | "musicvideos" | "homevideos"))
+    }
+
+    /// Whether `library_page` gives everything at once, instead of a page.
+    pub fn is_whole(&self) -> bool {
+        self.filter.length != Length::Any
+    }
 }
 
 fn library_item_types(collection_type: Option<&str>) -> &'static str {
@@ -859,7 +873,25 @@ impl Client {
         if let Some(g) = &q.genre {
             query.push(("genres", g));
         }
-        self.get("/Items", &query)
+        let years = q.filter.released.years().map(|(from, to)| {
+            (from..=to).map(|y| y.to_string()).collect::<Vec<_>>().join(",")
+        });
+        if let Some(years) = &years {
+            query.push(("years", years));
+        }
+        let rating = q.filter.rating.to_string();
+        if q.filter.rating > 0 {
+            query.push(("minCommunityRating", &rating));
+        }
+        if !q.is_whole() {
+            return self.get("/Items", &query);
+        }
+        // Jellyfin can't filter by length, but says how long each title is.
+        query.retain(|(name, _)| !["startIndex", "limit"].contains(name));
+        let mut list: ItemList = self.get("/Items", &query)?;
+        list.items.retain(|i| q.filter.length.has(i.runtime_secs() / 60.0));
+        list.total_record_count = list.items.len();
+        Ok(list)
     }
 
     pub fn genres(&self, view: &str) -> Result<Vec<String>> {

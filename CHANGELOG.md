@@ -4,6 +4,14 @@ What changed for people who use the app, newest version first. The section of a 
 the text of its release page. Headings, where there is something to say: Added, Changed, Fixed,
 Removed, and Known limits. The release pages of versions before 0.5.0 were added afterwards.
 
+## 0.5.5 (2026-12-29)
+
+### Added
+- Filters for release date, rating and run time, on "Discover", in the lists behind "See all", and in your libraries. They work together with the genre and the order in a library. "Trending" can't be filtered by run time, because Seerr doesn't say how long those titles are.
+
+### Changed
+- The preview of a title to request shows after 1 second instead of 2.
+
 ## 0.5.4 (2026-12-29)
 
 ### Added

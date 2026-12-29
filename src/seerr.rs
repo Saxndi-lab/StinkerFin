@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use ureq::ResponseExt;
 
 use crate::api::{ImageRef, POSTER, WIDE, make_agent, percent_encode};
+use crate::filter::{Filter, Length};
 use crate::web::Scores;
 
 type Result<T> = std::result::Result<T, String>;
@@ -432,6 +433,11 @@ impl Shelf {
         }
     }
 
+    /// Seerr has fixed lists of what is trending, so those are gone through here.
+    pub fn knows_length(self) -> bool {
+        self != Self::Trending
+    }
+
     /// Where Seerr has it. Anime is what carries that keyword at The Movie Database.
     fn paths(self) -> &'static [&'static str] {
         match self {
@@ -441,6 +447,26 @@ impl Shelf {
             Self::Anime => &["/discover/tv?keywords=210024&", "/discover/movies?keywords=210024&"],
         }
     }
+}
+
+const MOST_TRENDING: u32 = 15;
+
+/// What a list is asked for on top, to have it filtered.
+fn filter_query(filter: Filter, shows: bool) -> String {
+    let mut query = String::new();
+    if let Some((from, to)) = filter.released.years() {
+        let date = if shows { "firstAirDate" } else { "primaryReleaseDate" };
+        query += &format!("&{date}Gte={from}-01-01&{date}Lte={to}-12-31");
+    }
+    if filter.rating > 0 {
+        // A few votes don't say much, and the best scores are all from titles with one.
+        query += &format!("&voteAverageGte={}&voteCountGte=50", filter.rating);
+    }
+    if let Length::Between(from, to) = filter.length {
+        // Both ends count, and 0 is for unknown.
+        query += &format!("&withRuntimeGte={}&withRuntimeLte={}", from.max(1), to - 1);
+    }
+    query
 }
 
 /// One page of a shelf, and whether there is another.
@@ -605,15 +631,21 @@ impl Seerr {
     }
 
     /// Pages count from 1.
-    pub fn shelf(&self, shelf: Shelf, page: u32) -> Result<Shelved> {
+    pub fn shelf(&self, shelf: Shelf, filter: Filter, page: u32) -> Result<Shelved> {
         let mut all = Shelved { titles: vec![], more: false };
         for path in shelf.paths() {
-            let found: Page<Title> = self.get(&format!("{path}page={page}"))?;
+            let extra = if shelf == Shelf::Trending { String::new() } else { filter_query(filter, path.contains("/tv")) };
+            let found: Page<Title> = self.get(&format!("{path}page={page}{extra}"))?;
             all.more |= page < found.total_pages;
             all.titles.extend(found.results.into_iter().filter(|t| t.media_type != Kind::Other));
         }
         if shelf.paths().len() > 1 {
             all.titles.sort_by(|a, b| b.popularity.total_cmp(&a.popularity));
+        }
+        if shelf == Shelf::Trending && filter.is_on() {
+            all.titles.retain(|t| filter.has(t.year().and_then(|y| y.parse().ok()), t.vote_average));
+            // Little that is further down passes, and each page is a question to Seerr.
+            all.more &= page < MOST_TRENDING;
         }
         Ok(all)
     }
@@ -629,7 +661,7 @@ impl Seerr {
         }
         let mut found = mix(lists, watched);
         if found.len() < 10 {
-            found = mix(vec![found, self.shelf(Shelf::Trending, 1)?.titles], watched);
+            found = mix(vec![found, self.shelf(Shelf::Trending, Filter::default(), 1)?.titles], watched);
         }
         found.truncate(20);
         Ok(found)
@@ -782,6 +814,20 @@ fn tidy_address(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::filter::Released;
+
+    #[test]
+    fn filters_become_a_query() {
+        let mut filter = Filter { released: Released::Decade(1990), rating: 7, length: Length::Between(0, 30) };
+        assert_eq!(
+            filter_query(filter, false),
+            "&primaryReleaseDateGte=1990-01-01&primaryReleaseDateLte=1999-12-31&voteAverageGte=7&voteCountGte=50\
+             &withRuntimeGte=1&withRuntimeLte=29"
+        );
+        filter = Filter { released: Released::Before1970, ..Default::default() };
+        assert_eq!(filter_query(filter, true), "&firstAirDateGte=1880-01-01&firstAirDateLte=1969-12-31");
+        assert_eq!(filter_query(Filter::default(), true), "");
+    }
 
     #[test]
     fn suggestions_leave_out_what_is_there_already() {

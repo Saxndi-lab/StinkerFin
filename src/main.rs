@@ -8,6 +8,7 @@ mod cast;
 mod config;
 mod couch;
 mod discord;
+mod filter;
 mod images;
 mod mpv;
 mod offline;

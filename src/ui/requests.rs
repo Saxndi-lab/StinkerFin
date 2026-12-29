@@ -7,6 +7,7 @@ use egui::{Align2, Color32, CursorIcon, Rect, ScrollArea, Sense, Ui, pos2, vec2}
 use egui_phosphor::regular as icon;
 
 use super::browse::SearchBox;
+use super::filters::filters;
 use super::theme::{self, Weight, font, icon_font};
 use super::widgets::{
     CARD_TEXT, CardShape, PAGE_MARGIN, cover_image, error_notice, icon_text, notice, pill, primary_button, row, row_with_more, score_pills, segments,
@@ -15,6 +16,7 @@ use super::widgets::{
 use super::{Action, Cx};
 use crate::api::Item;
 use crate::couch;
+use crate::filter::{Filter, Length};
 use crate::seerr::{Availability, Kind, Quality, Seerr, Shelf, Shelved, Title};
 use crate::tasks::Load;
 use crate::web::{self, Scores};
@@ -128,13 +130,13 @@ fn cards(ui: &mut Ui, cx: &mut Cx, titles: &[Title], width: f32) {
 }
 
 /// The start of a shelf, whose heading opens all of it.
-fn shelf_row(ui: &mut Ui, cx: &mut Cx, shelf: Shelf, titles: &[Title]) {
+fn shelf_row(ui: &mut Ui, cx: &mut Cx, shelf: Shelf, filter: Filter, titles: &[Title]) {
     if titles.is_empty() {
         return;
     }
     let width = CardShape::Poster.row_width(cx.settings.look.card_size);
     if row_with_more(ui, shelf.name(), |ui| cards(ui, cx, titles, width)) {
-        cx.actions.push(Action::OpenShelf(shelf));
+        cx.actions.push(Action::OpenShelf(shelf, filter));
     }
 }
 
@@ -183,13 +185,31 @@ pub struct Requests {
     mine: List,
     /// In the order of `Shelf::ALL`.
     shelves: [List; Shelf::ALL.len()],
+    filter: Filter,
+}
+
+/// Enough of a shelf for a row.
+fn first_of(seerr: &Seerr, shelf: Shelf, filter: Filter) -> Result<Vec<Title>, String> {
+    if filter.length != Length::Any && !shelf.knows_length() {
+        return Ok(vec![]);
+    }
+    let mut titles: Vec<Title> = vec![];
+    // Only few may pass where the filter comes after.
+    for page in 1..=5 {
+        let found = seerr.shelf(shelf, filter, page)?;
+        titles.extend(found.titles.into_iter().filter(|t| !titles.iter().any(|o| (o.id, o.media_type) == (t.id, t.media_type))).collect::<Vec<_>>());
+        if titles.len() >= 10 || !found.more {
+            break;
+        }
+    }
+    Ok(titles)
 }
 
 impl Requests {
     /// Fetches everything again the next time the page is drawn, for new requests.
     pub fn reload(&mut self) {
         let search = std::mem::take(&mut self.search);
-        *self = Self { tab: self.tab, search, ..Default::default() };
+        *self = Self { tab: self.tab, filter: self.filter, search, ..Default::default() };
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
@@ -218,6 +238,16 @@ impl Requests {
         ui.horizontal(|ui| {
             ui.add_space(PAGE_MARGIN);
             segments(ui, &mut self.tab, &[(Tab::Discover, "Discover"), (Tab::Mine, "Your requests")], 34.0);
+            if self.tab == Tab::Discover {
+                let before = self.filter;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(PAGE_MARGIN);
+                    filters(ui, &mut self.filter, true);
+                });
+                if self.filter != before {
+                    self.shelves = Default::default();
+                }
+            }
         });
         let main = match self.tab {
             Tab::Mine => {
@@ -230,11 +260,12 @@ impl Requests {
             Tab::Discover => {
                 for (shelf, load) in Shelf::ALL.into_iter().zip(&mut self.shelves) {
                     if load.is_idle() {
-                        let s = seerr.clone();
-                        load.reload(&ctx, move || Ok(s.shelf(shelf, 1)?.titles));
+                        let (s, filter) = (seerr.clone(), self.filter);
+                        load.reload(&ctx, move || first_of(&s, shelf, filter));
                     }
                 }
-                &self.shelves[0]
+                // Not the first, which can be left out.
+                &self.shelves[1]
             }
         };
         if let (None, Some(e)) = (&main.value, main.error.clone()) {
@@ -262,7 +293,10 @@ impl Requests {
                 },
                 Tab::Discover => {
                     for (shelf, load) in Shelf::ALL.into_iter().zip(&self.shelves) {
-                        shelf_row(ui, cx, shelf, load.value.as_deref().unwrap_or(&[]));
+                        shelf_row(ui, cx, shelf, self.filter, load.value.as_deref().unwrap_or(&[]));
+                    }
+                    if self.shelves.iter().all(|l| l.value.as_ref().is_some_and(|t| t.is_empty())) {
+                        notice(ui, icon::FUNNEL, "Nothing here", "No titles match these filters.");
                     }
                 }
             }
@@ -292,6 +326,7 @@ impl Requests {
 /// All of a shelf in a grid, which gets longer as the user scrolls.
 pub struct ShelfPage {
     shelf: Shelf,
+    filter: Filter,
     titles: Vec<Title>,
     /// How many pages of it are in `titles`.
     pages: u32,
@@ -303,8 +338,8 @@ pub struct ShelfPage {
 }
 
 impl ShelfPage {
-    pub fn new(shelf: Shelf) -> Self {
-        Self { shelf, titles: vec![], pages: 0, more: true, load: Load::default(), replace: false, stale: false }
+    pub fn new(shelf: Shelf, filter: Filter) -> Self {
+        Self { shelf, filter, titles: vec![], pages: 0, more: true, load: Load::default(), replace: false, stale: false }
     }
 
     /// Fetches everything again the next time the page is drawn, for new requests. The old
@@ -333,21 +368,29 @@ impl ShelfPage {
             // Next to the button that goes back.
             ui.add_space(80.0);
             ui.label(egui::RichText::new(self.shelf.name()).font(font(24.0, Weight::Bold)));
+            let mut filter = self.filter;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(PAGE_MARGIN);
+                filters(ui, &mut filter, self.shelf.knows_length());
+            });
+            if filter != self.filter {
+                *self = Self::new(self.shelf, filter);
+            }
         });
         let Some(seerr) = cx.seerr.value.clone() else { return no_seerr(ui, cx) };
         if self.load.poll() {
             self.take_in();
         }
-        let shelf = self.shelf;
+        let (shelf, filter) = (self.shelf, self.filter);
         if self.stale && !self.load.is_loading() {
             self.stale = false;
             self.replace = true;
             let (s, pages) = (seerr.clone(), self.pages.max(1));
             self.pages = pages;
             self.load.reload(ui.ctx(), move || {
-                let mut all = s.shelf(shelf, 1)?;
+                let mut all = s.shelf(shelf, filter, 1)?;
                 for page in 2..=pages {
-                    let next = s.shelf(shelf, page)?;
+                    let next = s.shelf(shelf, filter, page)?;
                     all.titles.extend(next.titles);
                     all.more = next.more;
                 }
@@ -368,7 +411,9 @@ impl ShelfPage {
                 }
             } else if near_end && self.more {
                 let page = self.pages + 1;
-                self.load.reload(ui.ctx(), move || seerr.shelf(shelf, page));
+                self.load.reload(ui.ctx(), move || seerr.shelf(shelf, filter, page));
+            } else if !self.more && self.titles.is_empty() {
+                notice(ui, icon::FUNNEL, "Nothing here", "No titles match these filters.");
             }
             ui.add_space(32.0);
         });

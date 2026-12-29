@@ -431,7 +431,7 @@ impl App {
                 Err(e) => self.show_toast(ctx, e),
             },
             Action::OpenTitle(title) => main.push(Page::Title(Box::new(TitlePage::new(*title)))),
-            Action::OpenShelf(shelf) => main.push(Page::Shelf(Box::new(ShelfPage::new(shelf)))),
+            Action::OpenShelf(shelf, filter) => main.push(Page::Shelf(Box::new(ShelfPage::new(shelf, filter)))),
             Action::Requested => {
                 main.home.reload_missing();
                 for (_, page) in &mut main.stack {
