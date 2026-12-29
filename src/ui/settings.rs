@@ -4,7 +4,7 @@ use super::theme::{self, Weight, font};
 use super::widgets::{PAGE_MARGIN, section_title, switch};
 use super::{Action, Cx};
 use crate::couch;
-use crate::discord::{Status, is_app_id};
+use crate::discord::Status;
 use crate::rtx::{self, GameHdr};
 
 pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str) {
@@ -213,26 +213,12 @@ fn discord(ui: &mut Ui, cx: &mut Cx) {
     if !cx.settings.discord {
         return;
     }
-    setting(ui, "Application ID", "Discord requires one for any app that sets a status. It's free.", |ui| {
-        let id = &mut cx.settings.discord_app_id;
-        let edit = egui::TextEdit::singleline(id).hint_text("17 to 20 digits").desired_width(190.0);
-        if ui.add(edit.margin(egui::Margin::symmetric(12, 9))).changed() {
-            id.retain(|c| c.is_ascii_digit());
-        }
-    });
-    let id = &cx.settings.discord_app_id;
     let (color, text) = match &cx.discord {
-        _ if id.is_empty() => (
-            theme::MUTED,
-            "Create an application named StinkerFin on the page below, then paste its Application ID here.".to_owned(),
-        ),
-        _ if !is_app_id(id) => (theme::WARN, "That ID isn't complete.".to_owned()),
         Status::Connected => (theme::accent(), "Connected to Discord".to_owned()),
-        Status::Rejected(why) => (theme::DANGER, format!("Discord didn't accept this ID: {why}")),
+        Status::Rejected(why) => (theme::DANGER, format!("Discord didn't accept the connection: {why}")),
         Status::Off | Status::Searching => (theme::MUTED, "Looking for the Discord app…".to_owned()),
     };
     ui.colored_label(color, text);
-    ui.hyperlink("https://discord.com/developers/applications");
     ui.add_space(4.0);
 }
 

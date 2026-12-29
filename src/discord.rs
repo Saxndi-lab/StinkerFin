@@ -9,6 +9,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+/// StinkerFin's application at Discord, which gives the status its name. Not a secret.
+const APP_ID: &str = "1587352554851799175";
+
 const HANDSHAKE: u32 = 0;
 const FRAME: u32 = 1;
 const CLOSE: u32 = 2;
@@ -94,8 +97,8 @@ pub enum Status {
 }
 
 enum Message {
-    /// The application id, or `None` to disconnect.
-    Use(Option<String>),
+    /// Connect or disconnect.
+    Use(bool),
     Show(Option<Presence>),
 }
 
@@ -103,11 +106,6 @@ pub struct Discord {
     tx: Sender<Message>,
     status: Arc<Mutex<Status>>,
     shown: Option<Presence>,
-}
-
-/// An application id is a number of 17 to 20 digits.
-pub fn is_app_id(id: &str) -> bool {
-    (17..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
 }
 
 impl Discord {
@@ -135,10 +133,9 @@ impl Discord {
         Self { tx, status, shown: None }
     }
 
-    /// Connects with this application id, or disconnects.
-    pub fn configure(&self, enabled: bool, app_id: &str) {
-        let id = (enabled && is_app_id(app_id)).then(|| app_id.to_owned());
-        let _ = self.tx.send(Message::Use(id));
+    /// Connects or disconnects.
+    pub fn configure(&self, enabled: bool) {
+        let _ = self.tx.send(Message::Use(enabled));
     }
 
     pub fn status(&self) -> Status {
@@ -159,7 +156,7 @@ impl Discord {
 }
 
 fn run<S: Read + Write>(rx: &Receiver<Message>, open: impl Fn() -> Option<S>, set_status: impl Fn(Status)) {
-    let mut app_id: Option<String> = None;
+    let mut enabled = false;
     let mut wanted: Option<Presence> = None;
     let mut link: Option<S> = None;
     let mut nonce = 0u64;
@@ -173,13 +170,13 @@ fn run<S: Read + Write>(rx: &Receiver<Message>, open: impl Fn() -> Option<S>, se
             Some(at) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
         };
         match message {
-            Ok(Message::Use(id)) => {
-                if id == app_id {
+            Ok(Message::Use(on)) => {
+                if on == enabled {
                     continue;
                 }
-                app_id = id;
-                due = app_id.is_some().then(Instant::now);
-                if app_id.is_none() {
+                enabled = on;
+                due = enabled.then(Instant::now);
+                if !enabled {
                     set_status(Status::Off);
                 }
                 link = None; // Discord clears the status when the connection closes.
@@ -197,23 +194,23 @@ fn run<S: Read + Write>(rx: &Receiver<Message>, open: impl Fn() -> Option<S>, se
             Err(RecvTimeoutError::Timeout) => {}
         }
 
-        let Some(id) = &app_id else {
+        if !enabled {
             due = None;
             continue;
-        };
+        }
         if link.is_none() {
             let Some(mut s) = open() else {
                 set_status(Status::Searching);
                 due = Some(Instant::now() + RETRY);
                 continue;
             };
-            match handshake(&mut s, id) {
+            match handshake(&mut s) {
                 Ok(()) => {
                     set_status(Status::Connected);
                     link = Some(s);
                 }
                 Err(Failure::Refused(why)) => {
-                    // Asking again with the same id won't help.
+                    // Asking again won't help.
                     set_status(Status::Rejected(why));
                     due = None;
                     continue;
@@ -294,8 +291,8 @@ fn wait_for<S: Read + Write>(s: &mut S, accept: impl Fn(&Value) -> bool) -> Resu
     }
 }
 
-fn handshake<S: Read + Write>(s: &mut S, app_id: &str) -> Result<(), Failure> {
-    write_frame(s, HANDSHAKE, &json!({"v": 1, "client_id": app_id}))?;
+fn handshake<S: Read + Write>(s: &mut S) -> Result<(), Failure> {
+    write_frame(s, HANDSHAKE, &json!({"v": 1, "client_id": APP_ID}))?;
     wait_for(s, |b| b["evt"] == "READY").map(|_| ())
 }
 
@@ -334,8 +331,6 @@ fn open() -> Option<std::os::unix::net::UnixStream> {
 mod tests {
     use super::*;
 
-    const ID: &str = "123456789012345678";
-
     fn presence(span: Option<(i64, i64)>) -> Presence {
         Presence { title: "Aurora Drift".into(), subtitle: "2021".into(), music: false, span }
     }
@@ -373,11 +368,11 @@ mod tests {
     ) {
         let mut discord = Discord::with_opener(|| {}, client);
         discord.show(Some(presence(Some((100, 200)))));
-        discord.configure(true, ID);
+        discord.configure(true);
         accept(&peer);
 
         let (op, hello) = read_frame(&mut peer).unwrap();
-        assert_eq!((op, hello["client_id"].as_str()), (HANDSHAKE, Some(ID)));
+        assert_eq!((op, hello["client_id"].as_str()), (HANDSHAKE, Some(APP_ID)));
         write_frame(&mut peer, FRAME, &json!({"cmd": "DISPATCH", "evt": "READY"})).unwrap();
 
         let (_, set) = read_frame(&mut peer).unwrap();
@@ -398,7 +393,7 @@ mod tests {
         write_frame(&mut peer, FRAME, &json!({"nonce": clear["nonce"]})).unwrap();
 
         // Switching the feature off hangs up.
-        discord.configure(false, ID);
+        discord.configure(false);
         assert!(read_frame(&mut peer).is_err());
         assert_eq!(discord.status(), Status::Off);
     }
@@ -449,10 +444,4 @@ mod tests {
         assert_eq!(fit("Up"), "Up");
     }
 
-    #[test]
-    fn app_ids_are_checked() {
-        assert!(is_app_id(ID));
-        assert!(!is_app_id("12345"));
-        assert!(!is_app_id("12345678901234567x"));
-    }
 }

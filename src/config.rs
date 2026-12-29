@@ -112,8 +112,6 @@ pub struct Settings {
     pub seerr_key: String,
     /// The user's own key for omdbapi.com, which has Rotten Tomatoes scores.
     pub omdb_key: String,
-    /// The user's own Discord application, which gives the status its name.
-    pub discord_app_id: String,
 }
 
 impl Settings {
@@ -149,7 +147,6 @@ impl Default for Settings {
             check_updates: true,
             download_folder: String::new(),
             update_token: String::new(),
-            discord_app_id: String::new(),
             seerr_address: String::new(),
             seerr_key: String::new(),
             omdb_key: String::new(),

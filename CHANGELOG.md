@@ -4,6 +4,14 @@ What changed for people who use the app, newest version first. The section of a 
 the text of its release page. Headings, where there is something to say: Added, Changed, Fixed,
 Removed, and Known limits. Versions before 0.5.0 have no release page of their own.
 
+## 0.5.1 (2026-12-29)
+
+### Changed
+- The Discord status works without an Application ID of your own. Switch on "Show what I'm watching" in Settings > Discord, and that's it.
+
+### Removed
+- The field for the Application ID in the settings.
+
 ## 0.5.0 (2026-12-28)
 
 ### Added

@@ -200,7 +200,7 @@ impl App {
         theme::apply(ctx, &config.settings.look);
         let repaint = ctx.clone();
         let discord = Discord::new(move || repaint.request_repaint());
-        discord.configure(config.settings.discord, &config.settings.discord_app_id);
+        discord.configure(config.settings.discord);
         let mut app = Self {
             screen: Screen::Login(Box::new(Login::new(&config.device_id))),
             config,
@@ -358,7 +358,7 @@ impl App {
             Action::SaveSettings => {
                 let s = &self.config.settings;
                 main.offline.set_folder(&s.download_folder);
-                self.discord.configure(s.discord, &s.discord_app_id);
+                self.discord.configure(s.discord);
                 self.config.save();
             }
             Action::CheckForUpdate => self.updates.check(ctx, &self.config.settings.update_token),

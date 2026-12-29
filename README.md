@@ -98,9 +98,7 @@ Requests are made as the Seerr user linked to your Jellyfin account, so your lim
 
 ## Discord status
 
-1. Create an application named StinkerFin at <https://discord.com/developers/applications>. Friends see "Watching" and this name.
-2. Copy its Application ID into Settings > Discord and switch on "Show what I'm watching".
-3. Keep the Discord desktop app running, with activity sharing on in its Activity Privacy settings.
+Switch on "Show what I'm watching" in Settings > Discord. The Discord desktop app has to be running, with activity sharing on in its Activity Privacy settings.
 
 Only the title, episode and time are shared. Posters are left out, because showing them would reveal your server's address.
 
