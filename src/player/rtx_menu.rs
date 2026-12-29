@@ -1,35 +1,9 @@
 //! The player's side of the NVIDIA RTX features and of what other cards have in their place:
-//! the menu, mpv's filters and shaders, and the display of frame rates.
+//! the menu, mpv's filters, and the display of frame rates.
 
 use super::*;
 use crate::start;
-use crate::rtx::{self, Card, Cleaning, Fetching, Level, Part, Plan, Tuning};
-
-const LEVELS: [(Level, &str, &str); 6] = [
-    (Level::Off, "Off", ""),
-    (Level::Driver, "Driver", "Level from the NVIDIA app"),
-    (Level::Low, "Low", "Fastest"),
-    (Level::Medium, "Medium", "Balanced"),
-    (Level::High, "High", "More detail"),
-    (Level::Ultra, "Ultra", "Most detail, slowest"),
-];
-
-/// For cards that aren't RTX, where shaders enlarge the picture.
-const OPEN_LEVELS: [(Level, &str, &str); 4] = [
-    (Level::Off, "Off", ""),
-    (Level::Low, "Low", "FSR, fastest"),
-    (Level::Medium, "Medium", "AI, balanced"),
-    (Level::High, "High", "AI, most detail, slowest"),
-];
-
-const TUNINGS: [(Tuning, &str); 3] = [
-    (Tuning::Standard, "Any kind"),
-    (Tuning::HighBitrate, "Clean, high bitrate"),
-    (Tuning::Camera, "Noisy or soft"),
-];
-
-const CLEANINGS: [(Cleaning, &str); 3] =
-    [(Cleaning::Nothing, "Leave as it is"), (Cleaning::Denoise, "Remove noise"), (Cleaning::Sharpen, "Sharpen")];
+use crate::rtx::{self, Card, Fetching, Plan};
 
 const MODELS: [&str; 3] = ["Fast", "Balanced", "Best"];
 
@@ -38,9 +12,6 @@ const FRAMES: [u32; 4] = [1, 2, 4, 6];
 
 #[derive(Clone, Copy)]
 pub(super) enum Choice {
-    Level(Level),
-    Tuning,
-    Cleaning,
     Frames(u32),
     Model,
     Method,
@@ -53,10 +24,6 @@ pub(super) enum Choice {
 
 fn next<T: Copy + PartialEq>(all: impl Iterator<Item = T> + Clone, now: T) -> T {
     all.clone().skip_while(|v| *v != now).nth(1).or(all.clone().next()).unwrap_or(now)
-}
-
-fn name<T: Copy + PartialEq>(all: &[(T, &'static str)], now: T) -> &'static str {
-    all.iter().find(|v| v.0 == now).map_or("", |v| v.1)
 }
 
 /// A frame rate, without decimals that say nothing.
@@ -72,12 +39,8 @@ fn is_hdr(video: &VideoParams) -> bool {
 /// What is possible right now.
 #[derive(Clone, Copy)]
 struct Able {
-    /// NVIDIA's own levels, instead of the driver's.
-    levels: bool,
     frames: bool,
     hdr: bool,
-    /// Models for noisy video.
-    cleans: bool,
     /// RIFE makes the frames.
     rife: bool,
     /// NVIDIA's libraries and driver can do something.
@@ -89,87 +52,29 @@ pub(super) fn title() -> &'static str {
     if rtx::card().is_rtx() { "NVIDIA RTX" } else { "Enhance video" }
 }
 
-/// The level that a card without NVIDIA's has for a choice.
-fn open_level(level: Level) -> Level {
-    match level {
-        // The driver's filter is NVIDIA's.
-        Level::Driver => Level::Medium,
-        Level::Ultra => Level::High,
-        level => level,
-    }
-}
-
-/// The shader for a level on such cards, if there is anything to enlarge.
-fn shader(chosen: &Settings, video: &VideoParams, size: Vec2) -> &'static str {
-    let Some(target) = target(video, size) else { return "" };
-    // The models double the picture, and mpv makes the rest of the way. They do nothing
-    // below 1.3 times.
-    let little = target.0 as f32 <= video.w as f32 * 1.3 || target.1 as f32 <= video.h as f32 * 1.3;
-    match (open_level(chosen.rtx_upscaling), chosen.rtx_tuning == Tuning::Camera) {
-        (Level::Off, _) => "",
-        (level, _) if little || level == Level::Low => "FSR.glsl",
-        (Level::Medium, false) => "ArtCNN_C4F16.glsl",
-        (Level::Medium, true) => "ArtCNN_C4F16_DS.glsl",
-        (Level::High, false) => "ArtCNN_C4F32.glsl",
-        (Level::High, true) => "ArtCNN_C4F32_DS.glsl",
-        _ => "",
-    }
-}
-
-/// What older cards use for noisy video instead.
-fn without_camera(tuning: Tuning) -> Tuning {
-    if tuning == Tuning::Camera { Tuning::Standard } else { tuning }
-}
-
-/// The size a level of upscaling makes, if it makes the picture larger.
-fn target(video: &VideoParams, size: Vec2) -> Option<(u32, u32)> {
-    if video.w <= 0 || video.h <= 0 || is_hdr(video) {
-        return None;
-    }
-    rtx::enlarged((video.w as u32, video.h as u32), (size.x, size.y))
-}
-
 /// mpv's filters for what was chosen.
-fn filters(chosen: &Settings, video: &VideoParams, size: Vec2, able: Able) -> String {
+fn filters(chosen: &Settings, video: &VideoParams, able: Able) -> String {
     if video.w <= 0 || video.h <= 0 {
         return String::new();
     }
-    let level = if able.rtx { chosen.rtx_upscaling } else { Level::Off };
+    let mut all = vec![];
     // Video with an odd size can't have half as much colour.
     let whole = video.w % 2 == 0 && video.h % 2 == 0;
-    let target = target(video, size);
-    let tuning = if able.cleans { chosen.rtx_tuning } else { without_camera(chosen.rtx_tuning) };
-    let quality = rtx::quality(level, tuning, chosen.rtx_cleaning, target.is_some())
-        .filter(|_| able.levels && whole && !is_hdr(video));
-    let frames = if able.frames && whole { chosen.rtx_frames } else { 1 };
-    let plan = Plan {
-        quality,
-        size: target.unwrap_or((video.w as u32, video.h as u32)),
-        frames,
-        model: chosen.rtx_model.min(2),
-        rife: able.rife && frames > 1,
-    };
-    let mut all = vec![];
-    if plan.quality.is_some() || plan.frames > 1 {
-        all.push(plan.filter());
+    if able.frames && whole && chosen.rtx_frames > 1 {
+        all.push(Plan { frames: chosen.rtx_frames, model: chosen.rtx_model.min(2), rife: able.rife }.filter());
     }
-    // The driver steps in while NVIDIA's own levels aren't there.
-    let driver = level == Level::Driver || level != Level::Off && !able.levels;
-    let driver = rtx_filter(video, size, driver, able.rtx && chosen.rtx_hdr && able.hdr);
-    if !driver.is_empty() {
-        all.push(driver);
+    // HDR and Dolby Vision keep their own colours, which the driver would change.
+    if able.rtx && able.hdr && chosen.rtx_hdr && !is_hdr(video) {
+        all.push("d3d11vpp=nvidia-true-hdr=yes".into());
     }
     all.join(",")
 }
 
 impl Player {
     fn able(&self, status: &rtx::Status) -> Able {
-        let works = |part| status.failed(part).is_none();
         Able {
-            levels: rtx::ready() && works(Part::Upscaling),
-            frames: self.frames_ready() && works(Part::Frames),
+            frames: self.frames_ready() && status.failed().is_none(),
             hdr: self.hdr_screen(),
-            cleans: rtx::card().cleans(),
             rife: self.uses_rife(),
             rtx: rtx::card().is_rtx(),
         }
@@ -177,7 +82,7 @@ impl Player {
 
     /// Whether something changes the picture right now.
     pub(super) fn enhances(&self) -> bool {
-        !self.rtx.is_empty() || !self.shader.is_empty() || self.makes_hdr
+        !self.rtx.is_empty() || self.makes_hdr
     }
 
     /// Whether frames are being made.
@@ -195,17 +100,8 @@ impl Player {
         self.uses_rife() || rtx::ready()
     }
 
-    /// Enlarging and HDR on cards that aren't RTX.
-    fn enhance_open(&mut self, s: &State, size: Vec2) {
-        let shader = shader(&self.settings, &s.video, size);
-        if shader != self.shader {
-            self.mpv.command(&["change-list", "glsl-shaders", "clr", ""]);
-            if !shader.is_empty() {
-                let path = exe_dir().unwrap_or_default().join("shaders").join(shader);
-                self.mpv.command(&["change-list", "glsl-shaders", "append", &path.to_string_lossy()]);
-            }
-            self.shader = shader;
-        }
+    /// HDR on cards that aren't RTX.
+    fn open_hdr(&mut self, s: &State) {
         let hdr = self.settings.rtx_hdr && self.hdr_screen() && !is_hdr(&s.video);
         if hdr != self.makes_hdr {
             // The method by the ITU that is meant for this direction, too.
@@ -215,29 +111,22 @@ impl Player {
         }
     }
 
-    /// Keeps the filters in line with the video and the window.
-    pub(super) fn enhance(&mut self, s: &State, size: Vec2) {
+    /// Keeps the filters in line with the video and what was chosen.
+    pub(super) fn enhance(&mut self, s: &State) {
         // Once mpv had the time to let go of them.
         if self.rtx_holds && !self.rtx.contains("vapoursynth") && self.rtx_since.elapsed() > Duration::from_secs(2) {
             self.rtx_holds = false;
             rtx::release();
         }
         let c = &self.settings;
-        let wanted = c.rtx_upscaling != Level::Off || c.rtx_frames > 1 || c.rtx_hdr;
+        let wanted = c.rtx_frames > 1 || c.rtx_hdr;
         if !(wanted || self.enhances()) || !cfg!(windows) || !s.started || rtx::card() == Card::Looking {
             return;
         }
-        if self.rtx_size.0 != size {
-            self.rtx_size = (size, Instant::now());
-        }
-        // Not while the window is being resized, because each change interrupts the video.
-        if self.rtx_size.1.elapsed() < Duration::from_millis(400) {
-            return;
-        }
         if !rtx::card().is_rtx() {
-            self.enhance_open(s, size);
+            self.open_hdr(s);
         }
-        let filter = filters(&self.settings, &s.video, size, self.able(&rtx::status()));
+        let filter = filters(&self.settings, &s.video, self.able(&rtx::status()));
         if filter != self.rtx {
             let (v, p) = (&s.video, &s.picture);
             start::note(&format!(
@@ -257,49 +146,10 @@ impl Player {
         }
     }
 
-    /// Whether the driver's part of the filters had its time and changed nothing.
-    fn driver_failed(&self, s: &State, part: &str) -> bool {
-        let same = match part {
-            "scale=" => s.picture.w == s.video.w,
-            _ => s.picture.gamma == s.video.gamma,
-        };
-        self.rtx_since.elapsed() > Duration::from_secs(1) && self.rtx.contains(part) && same
-    }
-
-    /// What upscaling does right now, in a few words.
-    fn upscaling_text(&self, s: &State, status: &rtx::Status) -> String {
-        let c = &self.settings;
-        if !rtx::card().is_rtx() {
-            let level = open_level(c.rtx_upscaling);
-            let level = OPEN_LEVELS.iter().find(|l| l.0 == level).map_or("", |l| l.1);
-            return match target(&s.video, self.rtx_size.0) {
-                _ if c.rtx_upscaling == Level::Off || !s.started => level.into(),
-                _ if is_hdr(&s.video) => "Not for HDR".into(),
-                // Too little to do for the model.
-                Some((w, h)) if self.shader.starts_with("FSR") => format!("FSR, {w}×{h}"),
-                Some((w, h)) => format!("{level}, {w}×{h}"),
-                None => "Sharp already".into(),
-            };
-        }
-        let level = LEVELS.iter().find(|l| l.0 == c.rtx_upscaling).map_or("", |l| l.1);
-        let own = !matches!(c.rtx_upscaling, Level::Off | Level::Driver);
-        let level = if own && !self.able(status).levels { "Driver" } else { level };
-        if c.rtx_upscaling == Level::Off || !s.started {
-            return level.into();
-        }
-        if is_hdr(&s.video) {
-            return "Not for HDR".into();
-        }
-        if self.driver_failed(s, "scale=") {
-            return "Not available".into();
-        }
-        match target(&s.video, self.rtx_size.0) {
-            Some((w, h)) => format!("{level}, {w}×{h}"),
-            None if own && level != "Driver" && c.rtx_cleaning != Cleaning::Nothing => {
-                format!("{level}, {}", name(&CLEANINGS, c.rtx_cleaning).to_lowercase())
-            }
-            None => "Sharp already".into(),
-        }
+    /// Whether the driver had its time to make HDR and changed nothing.
+    fn driver_failed(&self, s: &State) -> bool {
+        let same = s.picture.gamma == s.video.gamma;
+        self.rtx_since.elapsed() > Duration::from_secs(1) && self.rtx.contains("true-hdr") && same
     }
 
     pub(super) fn rtx_rows(&self, menu: Menu, s: &State) -> Vec<MenuRow> {
@@ -317,35 +167,6 @@ impl Player {
         let fps: f64 = s.fps.parse().unwrap_or(0.0);
         let mut rows = vec![];
         match menu {
-            Menu::RtxUpscaling => {
-                let mut back = back();
-                if let Some((w, h)) = target(&s.video, self.rtx_size.0) {
-                    back.detail = format!("{}×{} to {w}×{h}", s.video.w, s.video.h);
-                }
-                rows.push(back);
-                if !is_rtx {
-                    let now = open_level(c.rtx_upscaling);
-                    rows.extend(OPEN_LEVELS.iter().map(|(level, label, detail)| {
-                        row(label, (*detail).into(), now == *level, rtx(Choice::Level(*level)))
-                    }));
-                    // FSR has nothing for it.
-                    let ai = matches!(now, Level::Medium | Level::High);
-                    let noisy = if c.rtx_tuning == Tuning::Camera { Tuning::Camera } else { Tuning::Standard };
-                    let action = if ai { rtx(Choice::Tuning) } else { MenuAction::Nothing };
-                    rows.push(row("Video is", name(&TUNINGS, noisy).into(), false, action));
-                    return rows;
-                }
-                rows.extend(LEVELS.iter().map(|(level, label, detail)| {
-                    row(label, (*detail).into(), c.rtx_upscaling == *level, rtx(Choice::Level(*level)))
-                }));
-                // Always there, so the rows stay in place, but the driver can't be told.
-                let own = !matches!(c.rtx_upscaling, Level::Off | Level::Driver);
-                let choice = |choice| if own { rtx(choice) } else { MenuAction::Nothing };
-                let tuning = if rtx::card().cleans() { c.rtx_tuning } else { without_camera(c.rtx_tuning) };
-                rows.push(row("Video is", name(&TUNINGS, tuning).into(), false, choice(Choice::Tuning)));
-                let cleaning = name(&CLEANINGS, c.rtx_cleaning).into();
-                rows.push(row("If it fills the window", cleaning, false, choice(Choice::Cleaning)));
-            }
             Menu::RtxFrames => {
                 rows.push(back());
                 rows.extend(FRAMES.iter().map(|n| {
@@ -389,14 +210,11 @@ impl Player {
                 }
             }
             _ => {
-                let on = c.rtx_upscaling != Level::Off;
-                let text = self.upscaling_text(s, &status);
-                rows.push(row("Upscaling", text, on, MenuAction::Open(Menu::RtxUpscaling)));
                 let on = c.rtx_frames > 1;
                 let text = match () {
                     () if !on => "Off".into(),
                     () if !self.frames_ready() => "Needs a download".into(),
-                    () if status.failed(Part::Frames).is_some() => "Not available".into(),
+                    () if status.failed().is_some() => "Not available".into(),
                     () if fps > 0.0 => format!("{}×, {}", c.rtx_frames, rate_text(fps * c.rtx_frames as f64)),
                     () => format!("{}×", c.rtx_frames),
                 };
@@ -405,30 +223,25 @@ impl Player {
                     () if !c.rtx_hdr => "Off",
                     () if is_hdr(&s.video) => "HDR already",
                     () if !self.hdr_screen() => "HDR is off in Windows",
-                    () if is_rtx && self.driver_failed(s, "true-hdr") => "Not available",
+                    () if is_rtx && self.driver_failed(s) => "Not available",
                     () => "On",
                 };
                 let label = if is_rtx { "RTX HDR" } else { "Normal video to HDR" };
                 rows.push(row(label, text.into(), c.rtx_hdr, rtx(Choice::Hdr)));
                 let text = if c.rtx_rates { "On" } else { "Off" };
                 rows.push(row("Show frame rates", text.into(), c.rtx_rates, rtx(Choice::Rates)));
-                if let Some(e) = status.failed(Part::Upscaling).or(status.failed(Part::Frames)) {
+                if let Some(e) = status.failed() {
                     rows.push(row(e, "Try again".into(), false, rtx(Choice::Retry)));
                 }
                 match rtx::fetching() {
-                    _ if rtx::ready() || !is_rtx => {}
+                    _ if rtx::ready() || rtx::card().needs_rife() => {}
                     Fetching::Yes(part) => {
                         let text = format!("{:.0}%", part * 100.0);
                         rows.push(row("Downloading from NVIDIA…", text, false, MenuAction::Open(Menu::RtxFiles)));
                     }
                     _ => {
                         let size = format!("{} MB", rtx::download_size() / 1_000_000);
-                        let label = if rtx::card().needs_rife() {
-                            "Get upscaling levels"
-                        } else {
-                            "Get levels and frame generation"
-                        };
-                        rows.push(row(label, size, false, MenuAction::Open(Menu::RtxFiles)));
+                        rows.push(row("Get NVIDIA's frame generation", size, false, MenuAction::Open(Menu::RtxFiles)));
                     }
                 }
             }
@@ -437,23 +250,10 @@ impl Player {
     }
 
     pub(super) fn choose_rtx(&mut self, ctx: &egui::Context, choice: Choice) {
-        let (rife, card) = (self.uses_rife(), rtx::card());
+        let rife = self.uses_rife();
         let c = &mut self.settings;
         let mut needs_files = false;
         match choice {
-            Choice::Level(level) => {
-                c.rtx_upscaling = level;
-                needs_files = card.is_rtx() && !matches!(level, Level::Off | Level::Driver);
-            }
-            Choice::Tuning if !card.is_rtx() => {
-                c.rtx_tuning = if c.rtx_tuning == Tuning::Camera { Tuning::Standard } else { Tuning::Camera };
-            }
-            Choice::Tuning => {
-                let all = TUNINGS.iter().map(|t| t.0).filter(|t| card.cleans() || *t != Tuning::Camera);
-                let now = if card.cleans() { c.rtx_tuning } else { without_camera(c.rtx_tuning) };
-                c.rtx_tuning = next(all, now);
-            }
-            Choice::Cleaning => c.rtx_cleaning = next(CLEANINGS.iter().map(|t| t.0), c.rtx_cleaning),
             Choice::Frames(n) => {
                 c.rtx_frames = n;
                 needs_files = n > 1 && !rife;
@@ -476,7 +276,7 @@ impl Player {
                 self.rtx.clear();
             }
         }
-        if matches!(choice, Choice::Level(_) | Choice::Frames(_) | Choice::Method) {
+        if matches!(choice, Choice::Frames(_) | Choice::Method) {
             rtx::retry();
         }
         if needs_files && !rtx::ready() {
@@ -492,7 +292,7 @@ impl Player {
         let status = rtx::status();
         let fps: f64 = s.fps.parse().unwrap_or(0.0);
         let steps = self.settings.rtx_frames;
-        let failed = steps > 1 && (status.failed(Part::Frames).is_some() || !self.frames_ready());
+        let failed = steps > 1 && (status.failed().is_some() || !self.frames_ready());
         let on = steps > 1 && self.makes_frames() && !failed;
         let wanted = fps * steps as f64 * s.speed;
         let measured = status.rate.map(f64::from).filter(|_| !s.paused);
@@ -541,14 +341,8 @@ impl Player {
             return "Off".into();
         }
         let mut parts = vec![];
-        if !self.shader.is_empty() {
-            parts.push(self.shader.trim_end_matches(".glsl").replace('_', " "));
-        }
         if self.makes_hdr {
             parts.push("HDR".into());
-        }
-        if p.w != v.w {
-            parts.push(format!("{}×{}", p.w, p.h));
         }
         if self.settings.rtx_frames > 1 && self.rtx.contains("vapoursynth") {
             parts.push(format!("{}× frames", self.settings.rtx_frames));
@@ -563,25 +357,6 @@ impl Player {
     }
 }
 
-/// mpv's filter that has the driver scale the video up to `size` and turn it into HDR.
-fn rtx_filter(video: &VideoParams, size: Vec2, upscale: bool, hdr: bool) -> String {
-    // HDR and Dolby Vision keep their own colours, which the driver would change.
-    if video.w <= 0 || video.h <= 0 || is_hdr(video) {
-        return String::new();
-    }
-    let fit = (size.x / video.w as f32).min(size.y / video.h as f32);
-    // In steps, so small changes of the window don't matter.
-    let scale = (fit * 10.0 - 0.1).ceil().min(40.0) / 10.0;
-    let mut options = vec![];
-    if upscale && scale > 1.0 {
-        options.push(format!("scale={scale}:scaling-mode=nvidia"));
-    }
-    if hdr {
-        options.push("nvidia-true-hdr=yes".into());
-    }
-    if options.is_empty() { String::new() } else { format!("d3d11vpp={}", options.join(":")) }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -591,71 +366,25 @@ mod tests {
     }
 
     #[test]
-    fn rtx_only_touches_video_it_can_improve() {
-        let (full_hd, screen) = (video(1920, 1080, "bt.1886"), vec2(3840.0, 2160.0));
-        assert_eq!(rtx_filter(&full_hd, screen, true, false), "d3d11vpp=scale=2:scaling-mode=nvidia");
-        assert_eq!(
-            rtx_filter(&full_hd, vec2(2560.0, 1440.0), true, true),
-            "d3d11vpp=scale=1.4:scaling-mode=nvidia:nvidia-true-hdr=yes"
-        );
-        assert_eq!(rtx_filter(&full_hd, vec2(1920.0, 1080.0), true, false), "");
-        assert_eq!(rtx_filter(&full_hd, vec2(1280.0, 720.0), true, true), "d3d11vpp=nvidia-true-hdr=yes");
-        assert_eq!(rtx_filter(&video(1920, 1080, "pq"), screen, true, true), "");
-    }
-
-    #[test]
     fn filters_follow_the_choice_and_what_is_possible() {
-        let screen = vec2(3840.0, 2160.0);
-        let all = Able { levels: true, frames: true, hdr: true, cleans: true, rife: false, rtx: true };
-        let none = Able { levels: false, frames: false, hdr: false, ..all };
+        let all = Able { frames: true, hdr: true, rife: false, rtx: true };
         let full_hd = video(1920, 1080, "bt.1886");
-        let mut c = Settings { rtx_upscaling: Level::High, rtx_frames: 4, rtx_hdr: true, ..Default::default() };
-        let of = |c: &Settings, v: &VideoParams, able| filters(c, v, screen, able);
+        let mut c = Settings { rtx_frames: 4, rtx_hdr: true, ..Default::default() };
         assert_eq!(
-            of(&c, &full_hd, all),
-            "vapoursynth=file=rtx:buffered-frames=1:concurrent-frames=6:user-data=3.3840.2160.4.1.0,\
-             d3d11vpp=nvidia-true-hdr=yes"
+            filters(&c, &full_hd, all),
+            "vapoursynth=file=rtx:buffered-frames=1:concurrent-frames=6:user-data=4.1.0,d3d11vpp=nvidia-true-hdr=yes"
         );
-        // Without NVIDIA's files, the driver does what it can.
-        assert_eq!(of(&c, &full_hd, none), "d3d11vpp=scale=2:scaling-mode=nvidia");
+        // Without NVIDIA's files, and without HDR in Windows.
+        assert_eq!(filters(&c, &full_hd, Able { frames: false, ..all }), "d3d11vpp=nvidia-true-hdr=yes");
+        assert_eq!(filters(&c, &full_hd, Able { frames: false, hdr: false, ..all }), "");
         // HDR is only given more frames.
-        assert!(of(&c, &video(1920, 1080, "pq"), all).ends_with("user-data=-1.1920.1080.4.1.0"));
-        assert_eq!(of(&c, &video(1919, 1080, "pq"), all), "");
-        // Nothing to enlarge.
-        let uhd = video(3840, 2160, "bt.1886");
+        assert!(filters(&c, &video(1920, 1080, "pq"), all).ends_with("user-data=4.1.0"));
+        assert_eq!(filters(&c, &video(1919, 1080, "pq"), all), "");
+        // Older cards, and those of other makers, for which mpv makes HDR.
+        assert!(filters(&c, &full_hd, Able { rife: true, ..all }).contains("user-data=4.1.1,"));
+        assert!(filters(&c, &full_hd, Able { rife: true, rtx: false, ..all }).ends_with("user-data=4.1.1"));
         (c.rtx_frames, c.rtx_hdr) = (1, false);
-        assert_eq!(of(&c, &uhd, all), "");
-        c.rtx_cleaning = Cleaning::Denoise;
-        assert!(of(&c, &uhd, all).ends_with("user-data=10.3840.2160.1.1.0"));
-        // Older cards: no model for noisy video, and other frames.
-        let old = Able { cleans: false, rife: true, ..all };
-        (c.rtx_frames, c.rtx_tuning) = (2, Tuning::Camera);
-        assert!(of(&c, &full_hd, all).ends_with("user-data=23.3840.2160.2.1.0"));
-        assert!(of(&c, &full_hd, old).ends_with("user-data=3.3840.2160.2.1.1"));
-    }
-
-    #[test]
-    fn other_cards_have_shaders_and_frames_but_nothing_from_nvidia() {
-        let (full_hd, screen) = (video(1920, 1080, "bt.1886"), vec2(3840.0, 2160.0));
-        let open = Able { levels: false, frames: true, hdr: true, cleans: true, rife: true, rtx: false };
-        let mut c = Settings { rtx_upscaling: Level::High, rtx_hdr: true, ..Default::default() };
-        assert_eq!(filters(&c, &full_hd, screen, open), "");
-        assert_eq!(shader(&c, &full_hd, screen), "ArtCNN_C4F32.glsl");
-        assert_eq!(shader(&c, &full_hd, vec2(1920.0, 1080.0)), "");
-        assert_eq!(shader(&c, &video(1920, 1080, "pq"), screen), "");
-        assert_eq!(shader(&c, &full_hd, vec2(2400.0, 1350.0)), "FSR.glsl");
-        c.rtx_tuning = Tuning::Camera;
-        assert_eq!(shader(&c, &full_hd, screen), "ArtCNN_C4F32_DS.glsl");
-        // Chosen on an NVIDIA card before.
-        for (level, file) in [(Level::Driver, "ArtCNN_C4F16_DS.glsl"), (Level::Low, "FSR.glsl"), (Level::Off, "")] {
-            c.rtx_upscaling = level;
-            assert_eq!(shader(&c, &full_hd, screen), file);
-        }
-        c.rtx_frames = 4;
-        assert!(filters(&c, &full_hd, screen, open).ends_with("user-data=-1.3840.2160.4.1.1"));
-        for file in ["FSR", "ArtCNN_C4F16", "ArtCNN_C4F16_DS", "ArtCNN_C4F32", "ArtCNN_C4F32_DS"] {
-            assert!(std::path::Path::new("assets/shaders").join(file).with_extension("glsl").exists());
-        }
+        assert_eq!(filters(&c, &full_hd, all), "");
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::colour::{self, Layout};
 use super::nvidia::Source;
-use super::{Fault, Part};
+use super::Fault;
 
 /// Where the library and its model are. Another folder is for testing.
 fn folder() -> PathBuf {
@@ -69,20 +69,20 @@ impl Rife {
             let said = String::from_utf8_lossy(&said).trim_end_matches('\0').to_owned();
             eprintln!("RIFE: {said}");
             if handle.is_null() {
-                return Err(said.into());
+                return Err(said);
             }
             Ok(Self { put, has, between, forget, close, handle, shape: (0, 0, 0, 0), packed: vec![], _lib: lib })
         }
     }
 
     /// Puts a picture on the card, which holds two, in place of the one that isn't `keep`.
-    fn put(&mut self, l: &Layout, source: Source, keep: u64, shrink: u32, smooth: bool) -> Result<(), Fault> {
+    fn put(&mut self, l: &Layout, source: Source, keep: u64, shrink: u32) -> Result<(), Fault> {
         // SAFETY: here and below, the handle is valid and the buffers have the size of the video.
         if unsafe { (self.has)(self.handle, source.id) } != 0 {
             return Ok(());
         }
         self.packed.resize(l.width * l.height, 0);
-        colour::to_rgb(l, source.planes, self.packed.as_mut_ptr().cast(), l.width * 4, smooth);
+        colour::to_rgb(l, source.planes, self.packed.as_mut_ptr().cast(), l.width * 4);
         let (w, h, deep) = (l.width as c_int, l.height as c_int, l.deep() as c_int);
         check(unsafe { (self.put)(self.handle, source.id, keep, w, h, deep, shrink as c_int, self.packed.as_ptr()) })
     }
@@ -92,7 +92,7 @@ fn check(code: c_int) -> Result<(), Fault> {
     match code {
         0 => Ok(()),
         -100 => Err("The graphics card is out of memory".into()),
-        code => Err(format!("Frame generation stopped working ({code})").into()),
+        code => Err(format!("Frame generation stopped working ({code})")),
     }
 }
 
@@ -102,9 +102,9 @@ fn with_rife<R>(work: impl FnOnce(&mut Rife) -> Result<R, Fault>) -> Result<R, F
         return Err("StinkerFin is closing".into());
     }
     if rife.is_none() {
-        *rife = Some(Rife::open().map_err(|e| e.of(Part::Frames))?);
+        *rife = Some(Rife::open()?);
     }
-    work(rife.as_mut().unwrap()).map_err(|e| e.of(Part::Frames))
+    work(rife.as_mut().unwrap())
 }
 
 /// How much smaller the pictures are that the model looks at. `model` is 0 for the
@@ -125,7 +125,6 @@ pub fn between(
     (first, second): (Source, Source),
     time: f32,
     model: u32,
-    smooth: bool,
     out: &mut Vec<u32>,
 ) -> Result<(), Fault> {
     out.resize(l.width * l.height, 0);
@@ -137,8 +136,8 @@ pub fn between(
             unsafe { (r.forget)(r.handle) };
             r.shape = shape;
         }
-        r.put(l, first, second.id, shrink, smooth)?;
-        r.put(l, second, first.id, shrink, smooth)?;
+        r.put(l, first, second.id, shrink)?;
+        r.put(l, second, first.id, shrink)?;
         // SAFETY: as in `put`.
         check(unsafe { (r.between)(r.handle, first.id, second.id, time, out.as_mut_ptr()) })
     })
@@ -261,13 +260,13 @@ mod tests {
             let source = |id, p| Source { id, planes: planes(p) };
             let (mut rgb, made) = (vec![], packed(picture(0.0)));
             let ids = bits as u64 * 10;
-            between(&l, (source(ids, &first), source(ids + 1, &second)), 0.5, 1, false, &mut rgb).unwrap();
+            between(&l, (source(ids, &first), source(ids + 1, &second)), 0.5, 1, &mut rgb).unwrap();
             // Going back in the video, and another quality, with a picture that is on the card already.
             let mut other = vec![];
             for (a, b, model) in [(ids + 1, ids + 2, 1), (ids, ids + 1, 1), (ids + 1, ids + 2, 0), (ids + 2, ids + 3, 2)] {
-                between(&l, (source(a, &first), source(b, &second)), 0.5, model, false, &mut other).unwrap();
+                between(&l, (source(a, &first), source(b, &second)), 0.5, model, &mut other).unwrap();
             }
-            colour::from_rgb(&l, rgb.as_ptr().cast(), w * 4, planes(&made), false);
+            colour::from_rgb(&l, rgb.as_ptr().cast(), w * 4, planes(&made));
             let apart = |a: &[Vec<u8>; 3], plane: usize| {
                 let read = |v: &Vec<u8>, i: usize| match bits {
                     8 => v[i] as f32,

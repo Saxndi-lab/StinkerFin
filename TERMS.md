@@ -16,7 +16,7 @@ StinkerFin is open source under the [GNU General Public License, version 3 or la
 
 - **Your media.** Only play, download, request or share what you have the right to, under the laws where you live.
 - **Your access.** Only connect to servers you may use, follow the rules of whoever runs them, and keep your passwords, keys and tokens safe.
-- **Your PC.** Upscaling and frame generation put load on the graphics card. Keep copies of what you can't afford to lose.
+- **Your PC.** Frame generation puts load on the graphics card. Keep copies of what you can't afford to lose.
 
 ## Services of others
 

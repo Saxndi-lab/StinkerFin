@@ -1,4 +1,4 @@
-//! NVIDIA's Video Effects libraries: super resolution and frame generation.
+//! NVIDIA's Video Effects libraries, for frame generation.
 //!
 //! They keep state per thread and take a second to get ready, so one thread owns
 //! them and everything on the graphics card, also while mpv rebuilds its filters
@@ -11,7 +11,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, OnceLock};
 
 use super::colour::{self, Layout, Planes};
-use super::{Fault, Part, Plan};
+use super::{Fault, Plan};
 
 const RGBA: c_int = 6;
 const RGB10A2: c_int = 13;
@@ -20,8 +20,6 @@ const PACKED: c_int = 11;
 const ON_CARD: c_uint = 1;
 /// Memory of the computer that the card can reach by itself.
 const PINNED: c_uint = 2;
-
-const UNKNOWN_SELECTOR: c_int = -5;
 
 #[repr(C)]
 struct Image {
@@ -50,7 +48,6 @@ struct Api {
     create: unsafe extern "C" fn(*const c_char, *mut Effect) -> c_int,
     destroy: unsafe extern "C" fn(Effect),
     set_u32: unsafe extern "C" fn(Effect, *const c_char, c_uint) -> c_int,
-    set_f32: unsafe extern "C" fn(Effect, *const c_char, f32) -> c_int,
     set_string: unsafe extern "C" fn(Effect, *const c_char, *const c_char) -> c_int,
     set_image: unsafe extern "C" fn(Effect, *const c_char, *mut Image) -> c_int,
     set_stream: unsafe extern "C" fn(Effect, *const c_char, Stream) -> c_int,
@@ -93,7 +90,7 @@ impl Api {
             "" => format!("NVIDIA error {code} ({what})"),
             known => known.into(),
         };
-        Err(text.into())
+        Err(text)
     }
 
     fn load(dir: &Path) -> Result<Self, Fault> {
@@ -126,7 +123,6 @@ impl Api {
             create: need!("NvVFX_CreateEffect"),
             destroy: need!("NvVFX_DestroyEffect"),
             set_u32: need!("NvVFX_SetU32"),
-            set_f32: need!("NvVFX_SetF32"),
             set_string: need!("NvVFX_SetString"),
             set_image: need!("NvVFX_SetImage"),
             set_stream: need!("NvVFX_SetCudaStream"),
@@ -214,23 +210,15 @@ struct Generator {
     out: Buffer,
 }
 
-struct Scaler {
-    effect: Effect,
-    quality: u32,
-    to: (u32, u32),
-    out: Buffer,
-}
-
-/// The effects for one size of video.
+/// What there is for one size of video.
 struct Session {
     size: (u32, u32),
     deep: bool,
     /// Two frames on the card, with their numbers.
     frames: [(u64, Buffer); 2],
     staging: Buffer,
-    result: Option<Buffer>,
+    result: Buffer,
     generator: Option<Generator>,
-    scaler: Option<Scaler>,
 }
 
 pub struct Engine {
@@ -247,19 +235,6 @@ pub struct Source {
     pub planes: Planes,
 }
 
-// SAFETY: whoever asks for a frame keeps it all alive until it is made.
-unsafe impl Send for Wanted {}
-
-/// What an output frame shows.
-#[derive(Clone, Copy)]
-pub enum Wanted {
-    Frame(Source),
-    /// A new frame between two, `step` out of `steps` of the way.
-    Between(Source, Source, u32, u32),
-    /// Packed RGB that was made elsewhere, without gaps between its rows.
-    Made(*const u32),
-}
-
 impl Engine {
     fn new(dir: &Path) -> Result<Self, Fault> {
         let api = Api::load(dir)?;
@@ -272,10 +247,9 @@ impl Engine {
     fn close(&mut self) {
         let Some(s) = self.session.take() else { return };
         self.wait();
-        let effects = [s.generator.as_ref().map(|g| g.effect), s.scaler.as_ref().map(|s| s.effect)];
-        for effect in effects.into_iter().flatten() {
+        if let Some(g) = &s.generator {
             // SAFETY: made by `create`, and nothing runs any more.
-            unsafe { (self.api.destroy)(effect) };
+            unsafe { (self.api.destroy)(g.effect) };
         }
     }
 
@@ -318,13 +292,11 @@ impl Engine {
             self.close();
             let make = |memory| Buffer::new(&self.api, size, deep, memory);
             let frames = [(0, make(ON_CARD)?), (0, make(ON_CARD)?)];
-            let staging = make(PINNED)?;
-            self.session =
-                Some(Session { size, deep, frames, staging, result: None, generator: None, scaler: None });
+            let (staging, result) = (make(PINNED)?, make(PINNED)?);
+            self.session = Some(Session { size, deep, frames, staging, result, generator: None });
         }
         let mut s = self.session.take().unwrap();
-        let done = self.prepare_generator(&mut s, plan).map_err(|e| e.of(Part::Frames));
-        let done = done.and_then(|()| self.prepare_scaler(&mut s, plan).map_err(|e| e.of(Part::Upscaling)));
+        let done = self.prepare_generator(&mut s, plan.model);
         self.session = Some(s);
         if done.is_err() {
             self.close();
@@ -332,65 +304,26 @@ impl Engine {
         done
     }
 
-    fn prepare_generator(&self, s: &mut Session, plan: &Plan) -> Result<(), Fault> {
+    fn prepare_generator(&self, s: &mut Session, model: u32) -> Result<(), Fault> {
+        if s.generator.as_ref().is_some_and(|g| g.model == model) {
+            return Ok(());
+        }
         let api = &self.api;
-        let wanted = (plan.frames > 1 && !plan.rife).then_some(plan.model);
-        if s.generator.as_ref().map(|g| g.model) != wanted {
-            if let Some(old) = s.generator.take() {
-                self.wait();
-                // SAFETY: made by `create`, and nothing runs any more.
-                unsafe { (api.destroy)(old.effect) };
-            }
-            if let Some(model) = wanted {
-                let out = Buffer::new(api, s.size, s.deep, ON_CARD)?;
-                let effect = self.effect(c"VideoFrameGeneration")?;
-                s.generator = Some(Generator { effect, model, out });
-                self.set(effect, c"InputWidth", s.size.0)?;
-                self.set(effect, c"InputHeight", s.size.1)?;
-                self.set(effect, c"Mode", model)?;
-                self.set(effect, c"AutomaticShotChangeDetectionEnabled", 1)?;
-                // SAFETY: a valid effect.
-                api.check("load frame generation", unsafe { (api.load)(effect) })?;
-                self.image(effect, c"DstImage0", &s.generator.as_ref().unwrap().out)?;
-            }
+        if let Some(old) = s.generator.take() {
+            self.wait();
+            // SAFETY: made by `create`, and nothing runs any more.
+            unsafe { (api.destroy)(old.effect) };
         }
-        Ok(())
-    }
-
-    fn prepare_scaler(&self, s: &mut Session, plan: &Plan) -> Result<(), Fault> {
-        let api = &self.api;
-        let wanted = plan.quality.map(|q| (q as u32, plan.size));
-        if s.scaler.as_ref().map(|s| (s.quality, s.to)) != wanted {
-            if let Some(old) = s.scaler.take() {
-                self.wait();
-                // SAFETY: as above.
-                unsafe { (api.destroy)(old.effect) };
-            }
-            if let Some((quality, to)) = wanted {
-                let out = Buffer::new(api, to, s.deep, ON_CARD)?;
-                let effect = self.effect(c"VideoSuperRes")?;
-                s.scaler = Some(Scaler { effect, quality, to, out });
-                self.set(effect, c"QualityLevel", quality)?;
-                // SAFETY: valid pointers.
-                unsafe {
-                    // Eight bits need no choice, so only ten may not be missing.
-                    let mode = (api.set_u32)(effect, c"ImageEncodingMode".as_ptr(), s.deep as c_uint);
-                    if s.deep || mode != UNKNOWN_SELECTOR {
-                        api.check("choose the colours", mode)?;
-                    }
-                    (api.set_f32)(effect, c"Strength".as_ptr(), 1.0);
-                }
-                self.image(effect, c"SrcImage0", &s.frames[0].1)?;
-                self.image(effect, c"DstImage0", &s.scaler.as_ref().unwrap().out)?;
-                // SAFETY: a valid effect.
-                api.check("load super resolution", unsafe { (api.load)(effect) })?;
-            }
-        }
-        let size = s.scaler.as_ref().map_or(s.size, |s| s.to);
-        if s.result.as_ref().is_none_or(|r| (r.image.width, r.image.height) != size) {
-            s.result = Some(Buffer::new(api, size, s.deep, PINNED)?);
-        }
-        Ok(())
+        let out = Buffer::new(api, s.size, s.deep, ON_CARD)?;
+        let effect = self.effect(c"VideoFrameGeneration")?;
+        s.generator = Some(Generator { effect, model, out });
+        self.set(effect, c"InputWidth", s.size.0)?;
+        self.set(effect, c"InputHeight", s.size.1)?;
+        self.set(effect, c"Mode", model)?;
+        self.set(effect, c"AutomaticShotChangeDetectionEnabled", 1)?;
+        // SAFETY: a valid effect.
+        api.check("load frame generation", unsafe { (api.load)(effect) })?;
+        self.image(effect, c"DstImage0", &s.generator.as_ref().unwrap().out)
     }
 
     fn copy(&mut self, from: &Buffer, to: &mut Buffer) -> Result<(), Fault> {
@@ -400,64 +333,44 @@ impl Engine {
         self.api.check("copy a frame", code)
     }
 
-    /// Makes one frame and writes it into `out`, which has the layout `l` at the plan's size.
-    pub fn make(&mut self, l: &Layout, plan: &Plan, wanted: Wanted, out: Planes) -> Result<(), Fault> {
+    /// Makes the frame that is `step` out of `steps` of the way between two, and writes it into
+    /// `out`, which has the layout `l`.
+    pub fn make(
+        &mut self,
+        l: &Layout,
+        plan: &Plan,
+        between: (Source, Source),
+        step: u32,
+        out: Planes,
+    ) -> Result<(), Fault> {
         self.prepare(l, plan)?;
         let mut s = self.session.take().unwrap();
-        let done = self.make_with(&mut s, l, wanted, out);
+        let done = self.make_with(&mut s, l, between, (step, plan.frames), out);
         self.session = Some(s);
         done
     }
 
-    fn make_with(&mut self, s: &mut Session, l: &Layout, wanted: Wanted, out: Planes) -> Result<(), Fault> {
-        let smooth = s.scaler.is_some();
-        let picture = match wanted {
-            Wanted::Frame(a) => &s.frames[self.upload(&mut s.staging, &mut s.frames, l, a, None, smooth)?].1,
-            Wanted::Between(a, b, step, steps) => {
-                let first = self.upload(&mut s.staging, &mut s.frames, l, a, Some(b.id), smooth)?;
-                self.upload(&mut s.staging, &mut s.frames, l, b, Some(a.id), smooth)?;
-                let g = s.generator.as_ref().ok_or("Frame generation isn't ready")?;
-                // Both have to be set again for each frame, says NVIDIA.
-                self.image(g.effect, c"SrcImage0", &s.frames[first].1)
-                    .and_then(|()| self.image(g.effect, c"SrcImage1", &s.frames[1 - first].1))
-                    .and_then(|()| self.set(g.effect, c"FrameMultiplier", steps))
-                    .and_then(|()| self.set(g.effect, c"FrameIndex", step))
-                    // SAFETY: a loaded effect with all its images.
-                    .and_then(|()| self.api.check("make a frame", unsafe { (self.api.run)(g.effect, 0) }))
-                    .map_err(|e| e.of(Part::Frames))?;
-                &g.out
-            }
-            Wanted::Made(rgb) => {
-                let (row, pitch) = (l.width * 4, s.staging.image.pitch as usize);
-                for y in 0..l.height {
-                    // SAFETY: both have the size of the video.
-                    unsafe {
-                        let to = s.staging.image.pixels.cast::<u8>().add(y * pitch);
-                        std::ptr::copy_nonoverlapping(rgb.cast::<u8>().add(y * row), to, row);
-                    }
-                }
-                let slot = &mut s.frames[0];
-                slot.0 = 0;
-                self.copy(&s.staging, &mut slot.1)?;
-                &s.frames[0].1
-            }
-        };
-        let picture = match &s.scaler {
-            Some(scaler) => {
-                self.image(scaler.effect, c"SrcImage0", picture)
-                    .and_then(|()| self.image(scaler.effect, c"DstImage0", &scaler.out))
-                    // SAFETY: as above.
-                    .and_then(|()| self.api.check("enlarge a frame", unsafe { (self.api.run)(scaler.effect, 0) }))
-                    .map_err(|e| e.of(Part::Upscaling))?;
-                &scaler.out
-            }
-            None => picture,
-        };
-        let result = s.result.as_mut().unwrap();
-        self.copy(picture, result)?;
+    fn make_with(
+        &mut self,
+        s: &mut Session,
+        l: &Layout,
+        (a, b): (Source, Source),
+        (step, steps): (u32, u32),
+        out: Planes,
+    ) -> Result<(), Fault> {
+        let first = self.upload(&mut s.staging, &mut s.frames, l, a, b.id)?;
+        self.upload(&mut s.staging, &mut s.frames, l, b, a.id)?;
+        let g = s.generator.as_ref().ok_or("Frame generation isn't ready")?;
+        // Both have to be set again for each frame, says NVIDIA.
+        self.image(g.effect, c"SrcImage0", &s.frames[first].1)?;
+        self.image(g.effect, c"SrcImage1", &s.frames[1 - first].1)?;
+        self.set(g.effect, c"FrameMultiplier", steps)?;
+        self.set(g.effect, c"FrameIndex", step)?;
+        // SAFETY: a loaded effect with all its images.
+        self.api.check("make a frame", unsafe { (self.api.run)(g.effect, 0) })?;
+        self.copy(&g.out, &mut s.result)?;
         self.wait();
-        let big = Layout { width: result.image.width as usize, height: result.image.height as usize, ..*l };
-        colour::from_rgb(&big, result.image.pixels.cast(), result.image.pitch as usize, out, smooth);
+        colour::from_rgb(l, s.result.image.pixels.cast(), s.result.image.pitch as usize, out);
         Ok(())
     }
 
@@ -468,19 +381,18 @@ impl Engine {
         frames: &mut [(u64, Buffer); 2],
         l: &Layout,
         source: Source,
-        keep: Option<u64>,
-        smooth: bool,
+        keep: u64,
     ) -> Result<usize, Fault> {
         if let Some(at) = frames.iter().position(|f| f.0 == source.id) {
             return Ok(at);
         }
         // The older one goes, unless it is still needed.
-        let at = match keep.and_then(|id| frames.iter().position(|f| f.0 == id)) {
+        let at = match frames.iter().position(|f| f.0 == keep) {
             Some(kept) => 1 - kept,
             None => (frames[1].0 < frames[0].0) as usize,
         };
         frames[at].0 = 0;
-        colour::to_rgb(l, source.planes, staging.image.pixels.cast(), staging.image.pitch as usize, smooth);
+        colour::to_rgb(l, source.planes, staging.image.pixels.cast(), staging.image.pitch as usize);
         self.copy(staging, &mut frames[at].1)?;
         // The next frame uses the same memory.
         self.wait();

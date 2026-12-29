@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use super::card::card;
+use super::card::Card;
 use crate::api::make_agent;
 use crate::config::data_dir;
 
@@ -18,30 +18,22 @@ pub const LICENSE: &str =
     "https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-software-license-agreement/";
 const PACKAGE: &str = "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-0.2.1.0-cp312-abi3-win_amd64.whl";
 const VERSION: &str = "0.2.1.0";
-const FRAMES: &str = "nvVFXVideoFrameGeneration.dll";
+/// What earlier versions fetched for upscaling.
+const UNUSED: [&str; 3] = ["nvngxruntime.dll", "nvVFXVideoSuperRes.dll", "nvngx_vsr.dll"];
 
 /// Name, place in the package, packed size and SHA-256 of the unpacked file. The
 /// libraries are in the order in which they need each other.
 type Part = (&'static str, u64, u64, &'static str);
 
 #[rustfmt::skip]
-const PARTS: [Part; 9] = [
+const PARTS: [Part; 6] = [
     ("cudart64_12.dll", 88_121, 182_129, "3e9946360ba7b0e7bd730d77e4ca95a5977124a9ddc7cbdf1c57b66a871e91ce"),
     ("NVCVImage.dll", 197_938_235, 466_628, "b3ec1993e8393970ed19f7e34a9851560dea46659376ee9296a57a7e820337d8"),
-    ("nvngxruntime.dll", 249_377_533, 44_170, "9afea42596924cf2a50b30d186e88441299e977b8a8d4929453bd3bdcdd92119"),
     ("NVVideoEffects.dll", 435_699_664, 52_546, "c0c6df9719de374df252fa43532f08c7e0d5e29bee30672ee552de0566c1331f"),
-    ("nvVFXVideoSuperRes.dll", 435_677_060, 22_541, "9c9ff3f7811d74921d31b78654f5cd285ce4aa9bcb41c8fa23fb7fed446f12f1"),
-    ("nvngx_vsr.dll", 200_451_809, 48_925_670, "882a373e6f655f7e4dbcfd38773cf6e1c0f78345ed5bf87e9fd641c8d99433ab"),
     ("nvVFXVideoFrameGeneration.dll", 249_444_490, 186_232_500, "1101955d455314ee7ed268d65c7351d40277b7232afde28518d2d91c256a3a56"),
     ("NVIDIA-Software-License-Agreement-2025.05.05.pdf", 435_831_914, 179_413, "887d7381eed7cd2e6d9fbfa9c9bbda4e32df20bf506cff79dc5c8dae20ccc531"),
     ("product-specific-terms-for-nvidia-ai-products-2025.05.05.pdf", 436_011_453, 64_041, "5c755ab1145deb6ce422c2d376f4c3adb55da9f6f2492f35e6d4759e7e3e5499"),
 ];
-
-/// Only this card's, because the one for frames is most of the download.
-fn needed() -> impl Iterator<Item = &'static Part> {
-    let frames = !card().needs_rife();
-    PARTS.iter().filter(move |p| frames || p.0 != FRAMES)
-}
 
 /// The libraries to load, those needed by others first.
 pub fn libraries() -> impl Iterator<Item = &'static str> {
@@ -49,7 +41,7 @@ pub fn libraries() -> impl Iterator<Item = &'static str> {
 }
 
 pub fn download_size() -> u64 {
-    needed().map(|p| p.2).sum()
+    PARTS.iter().map(|p| p.2).sum()
 }
 
 /// Where the libraries are. Another folder is for testing.
@@ -61,7 +53,7 @@ pub fn ready() -> bool {
     static READY: AtomicBool = AtomicBool::new(false);
     if !READY.load(Ordering::Relaxed) {
         let dir = folder();
-        let all = dir.join("complete").exists() && needed().all(|p| dir.join(p.0).exists());
+        let all = dir.join("complete").exists() && PARTS.iter().all(|p| dir.join(p.0).exists());
         READY.store(all || std::env::var_os("STINKERFIN_NVIDIA").is_some(), Ordering::Relaxed);
     }
     READY.load(Ordering::Relaxed)
@@ -112,10 +104,25 @@ fn remove_others() {
     }
 }
 
+/// Clears away what earlier versions fetched and this card has no use for.
+pub fn tidy(card: Card) {
+    if std::env::var_os("STINKERFIN_NVIDIA").is_some() {
+        return;
+    }
+    // Any other card had no reason to fetch something, or its driver has a bad day.
+    if matches!(card, Card::Nvidia(..)) && card.needs_rife() {
+        let _ = std::fs::remove_dir_all(data_dir().join("nvidia"));
+        return;
+    }
+    for name in UNUSED {
+        let _ = std::fs::remove_file(folder().join(name));
+    }
+}
+
 fn fetch_all(dir: &Path) -> Result<(), String> {
     let full = |e: std::io::Error| format!("Couldn't save NVIDIA's files: {e}");
     std::fs::create_dir_all(dir).map_err(full)?;
-    for part in needed() {
+    for part in &PARTS {
         let path = dir.join(part.0);
         // Complete, because only complete files get their name.
         if path.exists() {
@@ -196,11 +203,11 @@ mod tests {
         let at = |name| order.iter().position(|n| *n == name).unwrap();
         assert!(at("cudart64_12.dll") < at("NVVideoEffects.dll"));
         assert!(at("NVCVImage.dll") < at("NVVideoEffects.dll"));
-        assert!(at("nvngxruntime.dll") < at("nvVFXVideoSuperRes.dll"));
-        assert_eq!(download_size(), 236_169_638);
+        assert!(at("NVCVImage.dll") < at("nvVFXVideoFrameGeneration.dll"));
+        assert_eq!(download_size(), 187_177_257);
     }
 
-    /// Run with `cargo test -- --ignored nvidia`. Needs the internet and 270 MB.
+    /// Run with `cargo test -- --ignored nvidia`. Needs the internet and 210 MB.
     #[test]
     #[ignore]
     fn nvidia_still_offers_the_files() {

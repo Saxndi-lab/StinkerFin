@@ -40,11 +40,10 @@ packaging/check.sh "target/$target/release/stinkerfin.exe"
 
 stage=dist/stage
 rm -rf "$stage"
-mkdir -p "$stage/fonts" "$stage/rife" "$stage/shaders"
+mkdir -p "$stage/fonts" "$stage/rife"
 7z e -y -o"$stage" "vendor/$MPV_FILE" libmpv-2.dll >/dev/null
 cp "target/$target/release/stinkerfin.exe" "$stage/"
 cp assets/fonts/* "$stage/fonts/"
-cp assets/shaders/*.glsl "$stage/shaders/"
 cp target/rife/rife.dll rife/flownet.param rife/LICENSES.txt "$stage/rife/"
 cp "vendor/$MODEL_FILE" "$stage/rife/flownet.bin"
 cp LICENSE "$stage/LICENSE.txt"

@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
 use super::colour::{self, Layout, Matrix, Planes};
-use super::nvidia::{Source, Wanted, with_engine};
+use super::nvidia::{Source, with_engine};
 use super::rife;
 use super::files::folder;
 use super::{Fault, Plan, report, started};
@@ -354,37 +354,27 @@ impl Worker {
                 frame = after;
             }
         }
-        if next.is_none() && self.plan.quality.is_none() {
-            return Ok(frame.again(self.plan.frames));
-        }
-        let (width, height) = self.plan.output(frame.width, frame.height);
-        let mut out = Frame::new(frame.format, width, height);
+        let Some(next) = next else { return Ok(frame.again(self.plan.frames)) };
+        let mut out = Frame::new(frame.format, frame.width, frame.height);
         out.props = frame.part(self.plan.frames);
 
         let (layout, plan, planes) = (frame.layout(), self.plan, out.planes());
         let start = std::time::Instant::now();
         let failed = |e: Fault| {
             report(Err(e.clone()));
-            CString::new(e.text).unwrap_or_default()
+            CString::new(e).unwrap_or_default()
         };
-        let wanted = match &next {
-            Some(next) if plan.rife => {
-                let (time, smooth) = (step as f32 / steps as f32, plan.quality.is_some());
-                rife::between(&layout, (source(&frame), source(next)), time, plan.model, smooth, &mut self.made)
-                    .map_err(failed)?;
-                if plan.quality.is_none() {
-                    colour::from_rgb(&layout, self.made.as_ptr().cast(), layout.width * 4, planes, false);
-                    report(Ok(start.elapsed()));
-                    return Ok(out);
-                }
-                Wanted::Made(self.made.as_ptr())
-            }
-            Some(next) => Wanted::Between(source(&frame), source(next), step as u32, steps as u32),
-            None => Wanted::Frame(source(&frame)),
-        };
+        let between = (source(&frame), source(&next));
+        if plan.rife {
+            let time = step as f32 / steps as f32;
+            rife::between(&layout, between, time, plan.model, &mut self.made).map_err(failed)?;
+            colour::from_rgb(&layout, self.made.as_ptr().cast(), layout.width * 4, planes);
+            report(Ok(start.elapsed()));
+            return Ok(out);
+        }
         // The frames stay alive here while the other thread works on them.
         with_engine(folder(), move |engine| {
-            engine.make(&layout, &plan, wanted, planes)?;
+            engine.make(&layout, &plan, between, step as u32, planes)?;
             report(Ok(start.elapsed()));
             Ok(())
         })
@@ -611,14 +601,12 @@ impl Script {
         let info = input.info;
         let (width, height) = (info.width as usize, info.height as usize);
         let layout = layout(&info.format, width, height, 1, false);
-        let mut ready = if plan.rife && plan.frames > 1 { rife::prepare() } else { Ok(()) };
-        if ready.is_ok() && plan.needs_nvidia() {
-            ready = with_engine(folder(), move |engine| engine.prepare(&layout, &plan));
-        }
+        let ready = match plan.rife {
+            true => rife::prepare(),
+            false => with_engine(folder(), move |engine| engine.prepare(&layout, &plan)),
+        };
         started(plan, ready.clone().err());
-        ready.map_err(|e| e.text)?;
-        let (w, h) = plan.output(width, height);
-        let info = VideoInfo { width: w as c_int, height: h as c_int, ..info };
+        ready?;
         let (send, requests) = channel::<Request>();
         let mut worker = Worker { input, plan, recent: vec![], cut: (0, 0, false), made: vec![] };
         let thread = std::thread::Builder::new()

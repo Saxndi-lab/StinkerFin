@@ -1,5 +1,5 @@
 /* Stands in for NVIDIA's Video Effects libraries on computers without an RTX card.
- * Blends frames instead of generating them, and enlarges by repeating pixels.
+ * Blends frames instead of generating them.
  *
  *   mkdir standin
  *   x86_64-w64-mingw32-gcc -O2 -shared -o standin/NVVideoEffects.dll tools/nvidia-standin.c
@@ -31,7 +31,7 @@ typedef struct {
 typedef struct {
     char name[40];
     Image *src[2], *dst;
-    unsigned width, height, multiplier, index, quality, deep;
+    unsigned width, height, multiplier, index;
     int loaded;
 } Effect;
 
@@ -43,7 +43,7 @@ static void slow(void) {
 API int NvVFX_CreateEffect(const char *name, void **out) {
     Effect *e = calloc(1, sizeof *e);
     snprintf(e->name, sizeof e->name, "%s", name);
-    if (strcmp(name, "VideoFrameGeneration") && strcmp(name, "VideoSuperRes")) return -4;
+    if (strcmp(name, "VideoFrameGeneration")) return -4;
     fprintf(stderr, "standin: create %s\n", name);
     *out = e;
     return 0;
@@ -58,12 +58,9 @@ API int NvVFX_SetU32(void *effect, const char *name, unsigned v) {
     else if (!strcmp(name, "InputHeight")) e->height = v;
     else if (!strcmp(name, "FrameMultiplier")) e->multiplier = v;
     else if (!strcmp(name, "FrameIndex")) e->index = v;
-    else if (!strcmp(name, "QualityLevel")) e->quality = v;
-    else if (!strcmp(name, "ImageEncodingMode")) e->deep = v;
     else if (strcmp(name, "Mode") && strcmp(name, "AutomaticShotChangeDetectionEnabled")) return -5;
     return 0;
 }
-API int NvVFX_SetF32(void *e, const char *name, float v) { return strcmp(name, "Strength") ? -5 : 0; }
 API int NvVFX_SetString(void *e, const char *name, const char *v) { return strcmp(name, "ModelDir") ? -5 : 0; }
 API int NvVFX_SetImage(void *effect, const char *name, Image *im) {
     Effect *e = effect;
@@ -80,9 +77,9 @@ API int NvVFX_Load(void *effect) {
     const char *fail = getenv("STANDIN_FAIL");
     size_t n = strlen(e->name);
     if (fail && !strncmp(fail, e->name, n)) return atoi(fail + n + 1);
-    if (!strcmp(e->name, "VideoFrameGeneration") ? !e->width || !e->height : !e->src[0] || !e->dst) return -12;
+    if (!e->width || !e->height) return -12;
     e->loaded = 1;
-    fprintf(stderr, "standin: load %s quality %u deep %u\n", e->name, e->quality, e->deep);
+    fprintf(stderr, "standin: load %s\n", e->name);
     return 0;
 }
 
@@ -98,14 +95,6 @@ API int NvVFX_Run(void *effect, int async) {
     Image *a = e->src[0], *b = e->src[1], *d = e->dst;
     if (!e->loaded) return -12;
     slow();
-    if (!strcmp(e->name, "VideoSuperRes")) {
-        for (unsigned y = 0; y < d->height; y++) {
-            uint32_t *from = (uint32_t *)((char *)a->pixels + y * a->height / d->height * a->pitch);
-            uint32_t *to = (uint32_t *)((char *)d->pixels + y * d->pitch);
-            for (unsigned x = 0; x < d->width; x++) to[x] = from[x * a->width / d->width];
-        }
-        return 0;
-    }
     if (!b || a->width != e->width || b->height != e->height || !e->index || e->index >= e->multiplier) return -8;
     for (unsigned y = 0; y < d->height; y++) {
         uint32_t *p = (uint32_t *)((char *)a->pixels + y * a->pitch), *q = (uint32_t *)((char *)b->pixels + y * b->pitch);

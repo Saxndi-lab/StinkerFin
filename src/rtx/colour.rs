@@ -147,23 +147,23 @@ impl Factors {
     }
 }
 
-/// `smooth` blends between the coarser colour values, which suits enlarging. Without
-/// it, a picture survives the way there and back unchanged.
-pub fn to_rgb(l: &Layout, yuv: Planes, rgb: *mut u8, rgb_stride: usize, smooth: bool) {
+/// Doesn't blend between the coarser colour values, so a picture survives the way there and
+/// back unchanged.
+pub fn to_rgb(l: &Layout, yuv: Planes, rgb: *mut u8, rgb_stride: usize) {
     let rgb = Planes { data: [rgb; 3], stride: [rgb_stride; 3] };
     if l.bits > 8 {
-        to_rgb_with::<u16>(l, yuv, rgb, smooth);
+        to_rgb_with::<u16>(l, yuv, rgb);
     } else {
-        to_rgb_with::<u8>(l, yuv, rgb, smooth);
+        to_rgb_with::<u8>(l, yuv, rgb);
     }
 }
 
-pub fn from_rgb(l: &Layout, rgb: *const u8, rgb_stride: usize, yuv: Planes, smooth: bool) {
+pub fn from_rgb(l: &Layout, rgb: *const u8, rgb_stride: usize, yuv: Planes) {
     let rgb = Planes { data: [rgb.cast_mut(); 3], stride: [rgb_stride; 3] };
     if l.bits > 8 {
-        from_rgb_with::<u16>(l, rgb, yuv, smooth);
+        from_rgb_with::<u16>(l, rgb, yuv);
     } else {
-        from_rgb_with::<u8>(l, rgb, yuv, smooth);
+        from_rgb_with::<u8>(l, rgb, yuv);
     }
 }
 
@@ -181,8 +181,8 @@ macro_rules! fastest {
 
 fastest!(row_to_rgb => row_to_rgb_avx2<T>(f: &Factors, y: &[T], u: &[f32], v: &[f32], out: &mut [u32]));
 fastest!(rgb_to_y => rgb_to_y_avx2<T>(f: &Factors, rgb: &[u32], out: &mut [T]));
-fastest!(widen => widen_avx2<T>(near: &[T], far: &[T], half: bool, smooth: bool, out: &mut [f32]));
-fastest!(rgb_to_uv => rgb_to_uv_avx2<T>(f: &Factors, a: &[u32], b: &[u32], half: bool, smooth: bool, u: &mut [T], v: &mut [T], line: &mut [[f32; 3]]));
+fastest!(widen => widen_avx2<T>(values: &[T], half: bool, out: &mut [f32]));
+fastest!(rgb_to_uv => rgb_to_uv_avx2<T>(f: &Factors, a: &[u32], b: &[u32], half: bool, u: &mut [T], v: &mut [T], line: &mut [[f32; 3]]));
 
 fn avx2() -> bool {
     #[cfg(target_arch = "x86_64")]
@@ -205,28 +205,21 @@ macro_rules! run {
     }};
 }
 
-fn to_rgb_with<T: Sample>(l: &Layout, yuv: Planes, rgb: Planes, smooth: bool) {
+fn to_rgb_with<T: Sample>(l: &Layout, yuv: Planes, rgb: Planes) {
     let (f, fast, l) = (Factors::new(l), avx2(), *l);
-    let (cw, ch) = l.plane(1);
+    let (cw, _) = l.plane(1);
     (0..l.height.div_ceil(BAND)).into_par_iter().for_each_init(
         || (vec![0f32; l.width + 2], vec![0f32; l.width + 2]),
         |(u, v), band| {
             for y in band * BAND..((band + 1) * BAND).min(l.height) {
-                // The rows of colour above and below this one.
-                let near = if l.half_height { y / 2 } else { y };
-                let far = match () {
-                    () if !l.half_height || !smooth => near,
-                    () if y % 2 == 0 => near.saturating_sub(1),
-                    () => (near + 1).min(ch - 1),
-                };
+                let row = if l.half_height { y / 2 } else { y };
                 // SAFETY: the rows are inside the frame, and only this core writes to row `y`.
-                let (luma, out, planes) = unsafe {
-                    let c = |p, row| &*yuv.row::<T>(p, row, cw);
-                    let planes = [(c(1, near), c(1, far)), (c(2, near), c(2, far))];
-                    (&*yuv.row::<T>(0, y, l.width), rgb.row::<u32>(0, y, l.width), planes)
+                let (luma, out, colours) = unsafe {
+                    let c = |p| &*yuv.row::<T>(p, row, cw);
+                    (&*yuv.row::<T>(0, y, l.width), rgb.row::<u32>(0, y, l.width), [c(1), c(2)])
                 };
-                for (line, (near, far)) in [&mut *u, &mut *v].into_iter().zip(planes) {
-                    run!(fast, widen, widen_avx2, T, near, far, l.half_width, smooth, line);
+                for (line, values) in [&mut *u, &mut *v].into_iter().zip(colours) {
+                    run!(fast, widen, widen_avx2, T, values, l.half_width, line);
                 }
                 run!(fast, row_to_rgb, row_to_rgb_avx2, T, &f, luma, u, v, out);
             }
@@ -234,28 +227,18 @@ fn to_rgb_with<T: Sample>(l: &Layout, yuv: Planes, rgb: Planes, smooth: bool) {
     );
 }
 
-/// A row of colour at the full width. Values sit on the left pixel of each pair.
+/// A row of colour at the full width.
 #[inline(always)]
-fn widen<T: Sample>(near: &[T], far: &[T], half: bool, smooth: bool, out: &mut [f32]) {
-    let n = near.len();
-    let far = &far[..n];
-    let mix = |a: T, b: T| a.read() * 0.75 + b.read() * 0.25;
+fn widen<T: Sample>(values: &[T], half: bool, out: &mut [f32]) {
     if !half {
-        for ((o, a), b) in out.iter_mut().zip(near).zip(far) {
-            *o = mix(*a, *b);
+        for (o, v) in out.iter_mut().zip(values) {
+            *o = v.read();
         }
         return;
     }
     let (pairs, _) = out.as_chunks_mut::<2>();
-    let pairs = &mut pairs[..n];
-    for i in 0..n {
-        let c = mix(near[i], far[i]);
-        pairs[i] = [c, c];
-    }
-    if smooth {
-        for i in 0..n - 1 {
-            pairs[i][1] = (pairs[i][0] + mix(near[i + 1], far[i + 1])) * 0.5;
-        }
+    for (pair, v) in pairs.iter_mut().zip(values) {
+        *pair = [v.read(); 2];
     }
 }
 
@@ -291,7 +274,7 @@ fn unpack(v: u32, deep: bool) -> [f32; 3] {
     [(v & mask) as i32 as f32, (v >> bits & mask) as i32 as f32, (v >> (2 * bits) & mask) as i32 as f32]
 }
 
-fn from_rgb_with<T: Sample>(l: &Layout, rgb: Planes, yuv: Planes, smooth: bool) {
+fn from_rgb_with<T: Sample>(l: &Layout, rgb: Planes, yuv: Planes) {
     let (f, fast, l) = (Factors::new(l), avx2(), *l);
     let (cw, _) = l.plane(1);
     (0..l.height.div_ceil(BAND)).into_par_iter().for_each_init(
@@ -309,7 +292,7 @@ fn from_rgb_with<T: Sample>(l: &Layout, rgb: Planes, yuv: Planes, smooth: bool) 
                 // SAFETY: as above.
                 let (below, u, v) =
                     unsafe { (&*rgb.row::<u32>(0, below, l.width), yuv.row::<T>(1, row, cw), yuv.row::<T>(2, row, cw)) };
-                run!(fast, rgb_to_uv, rgb_to_uv_avx2, T, &f, this, below, l.half_width, smooth, u, v, line);
+                run!(fast, rgb_to_uv, rgb_to_uv_avx2, T, &f, this, below, l.half_width, u, v, line);
             }
         },
     );
@@ -337,7 +320,6 @@ fn rgb_to_uv<T: Sample>(
     a: &[u32],
     b: &[u32],
     half: bool,
-    smooth: bool,
     u: &mut [T],
     v: &mut [T],
     line: &mut [[f32; 3]],
@@ -374,10 +356,9 @@ fn rgb_to_uv<T: Sample>(
         }
         return;
     }
-    let (before, here, after) = if smooth { (0.125, 0.25, 0.125) } else { (0.0, 0.25, 0.25) };
     for i in 0..n.div_ceil(2) {
-        let (p, q, r) = (line[2 * i], line[2 * i + 1], line[2 * i + 2]);
-        let mix = |k: usize| p[k] * before + q[k] * here + r[k] * after;
+        let (p, q) = (line[2 * i + 1], line[2 * i + 2]);
+        let mix = |k: usize| (p[k] + q[k]) * 0.25;
         put(i, [mix(0), mix(1), mix(2)]);
     }
 }
@@ -390,7 +371,7 @@ mod tests {
         Planes { data: data.each_mut().map(|p| p.as_mut_ptr()), stride }
     }
 
-    fn there_and_back(l: Layout, smooth: bool) -> i32 {
+    fn there_and_back(l: Layout) -> i32 {
         let size = if l.bits > 8 { 2 } else { 1 };
         let stride = [0, 1, 2].map(|n| l.plane(n).0 * size);
         let make = || [0, 1, 2].map(|n| vec![0u8; stride[n] * l.plane(n).1]);
@@ -408,8 +389,8 @@ mod tests {
         }
         let mut rgb = vec![0u32; l.width * l.height];
         let rgb = rgb.as_mut_ptr().cast::<u8>();
-        to_rgb(&l, planes(&mut from, stride), rgb, l.width * 4, smooth);
-        from_rgb(&l, rgb, l.width * 4, planes(&mut to, stride), smooth);
+        to_rgb(&l, planes(&mut from, stride), rgb, l.width * 4);
+        from_rgb(&l, rgb, l.width * 4, planes(&mut to, stride));
         let value = |data: &[u8], i: usize| match size {
             1 => data[i] as i32,
             _ => u16::from_le_bytes([data[2 * i], data[2 * i + 1]]) as i32,
@@ -432,17 +413,16 @@ mod tests {
             matrix: Matrix::from_code(1),
             full_range: false,
         };
-        assert!(there_and_back(hd, false) <= 1);
-        assert!(there_and_back(hd, true) <= 2);
+        assert!(there_and_back(hd) <= 1);
         for matrix in [Matrix::from_code(9), Matrix::from_code(6), Matrix::Raw] {
             for full_range in [false, true] {
                 // One step of ten bits, as RGB has.
-                assert!(there_and_back(Layout { bits: 10, matrix, full_range, ..hd }, false) <= 2);
-                assert!(there_and_back(Layout { bits: 16, matrix, full_range, ..hd }, false) <= 96);
+                assert!(there_and_back(Layout { bits: 10, matrix, full_range, ..hd }) <= 2);
+                assert!(there_and_back(Layout { bits: 16, matrix, full_range, ..hd }) <= 96);
             }
         }
-        assert!(there_and_back(Layout { half_height: false, ..hd }, false) <= 1);
-        assert!(there_and_back(Layout { half_height: false, half_width: false, ..hd }, false) <= 1);
+        assert!(there_and_back(Layout { half_height: false, ..hd }) <= 1);
+        assert!(there_and_back(Layout { half_height: false, half_width: false, ..hd }) <= 1);
     }
 
     #[test]
@@ -462,7 +442,7 @@ mod tests {
         {
             let mut from = [vec![y; 4], vec![u], vec![v]];
             let mut out = [0u32; 4];
-            to_rgb(&l, planes(&mut from, [2, 1, 1]), out.as_mut_ptr().cast(), 8, true);
+            to_rgb(&l, planes(&mut from, [2, 1, 1]), out.as_mut_ptr().cast(), 8);
             for shift in [0, 8, 16, 24] {
                 let (got, want) = ((out[0] >> shift & 255) as i32, (rgb >> shift & 255) as i32);
                 assert!((got - want).abs() <= 1, "{:08x} instead of {rgb:08x}", out[0]);
@@ -495,8 +475,8 @@ mod tests {
                 (0..30).for_each(|_| work());
                 start.elapsed().as_secs_f32() * 1000.0 / 30.0
             };
-            let there = time(&mut || to_rgb(&l, planes(&mut data, stride), rgb, l.width * 4, true));
-            let back = time(&mut || from_rgb(&l, rgb, l.width * 4, planes(&mut data, stride), true));
+            let there = time(&mut || to_rgb(&l, planes(&mut data, stride), rgb, l.width * 4));
+            let back = time(&mut || from_rgb(&l, rgb, l.width * 4, planes(&mut data, stride)));
             println!("{bits} bits: {there:.1} ms to RGB, {back:.1} ms back");
         }
     }

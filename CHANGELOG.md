@@ -15,6 +15,10 @@ Removed, and Known limits. The release pages of versions before 0.5.0 were added
 - The pages of movies and shows keep the top of the picture in view too.
 - The "Customize" menu has a new look: small previews for the banner, the poster size and the background, and two tabs, "Layout" and "Colors". "Deep black for OLED screens" is now the background "OLED black".
 - The Requests page has two tabs. "Your requests" shows up to 30 of them instead of 12, and "Discover" has Trending, Popular movies and Popular shows.
+- NVIDIA's frame generation needs a smaller download: 187 MB instead of 236 MB. RTX 20 and 30 cards don't need one any more. What the app no longer uses is deleted.
+
+### Removed
+- Upscaling, on all cards, with the noise removal and sharpening that belonged to it. The player still fits every video to the window. Frame generation, RTX HDR and HDR from normal video stay.
 
 ## 0.5.2 (2026-12-29)
 

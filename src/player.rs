@@ -126,7 +126,6 @@ enum Menu {
     /// Everything there is, for those without a keyboard or a mouse.
     All,
     Rtx,
-    RtxUpscaling,
     RtxFrames,
     /// Getting what NVIDIA doesn't let the app bring along.
     RtxFiles,
@@ -134,7 +133,7 @@ enum Menu {
 
 impl Menu {
     fn is_rtx(self) -> bool {
-        matches!(self, Menu::Rtx | Menu::RtxUpscaling | Menu::RtxFrames | Menu::RtxFiles)
+        matches!(self, Menu::Rtx | Menu::RtxFrames | Menu::RtxFiles)
     }
 }
 
@@ -214,15 +213,12 @@ pub struct Player {
     by_gamepad: bool,
     /// The menu just opened, for the one row that is chosen without a mouse.
     pick_row: bool,
-    /// The filters for NVIDIA cards that are in use, and since when the picture has had its size.
+    /// The filters that are in use, and since when.
     rtx: String,
     rtx_since: Instant,
     /// Whether NVIDIA's libraries hold memory of the graphics card for this video.
     rtx_holds: bool,
-    rtx_size: (Vec2, Instant),
-    /// What does the same on cards that aren't RTX: the shader that enlarges, and whether
-    /// mpv makes HDR.
-    shader: &'static str,
+    /// Whether mpv makes HDR, on cards that aren't RTX.
     makes_hdr: bool,
     window: i64,
     hdr_seen: Cell<(bool, Option<Instant>)>,
@@ -464,7 +460,7 @@ fn mpv_options(settings: &Settings) -> Vec<(&'static str, String)> {
         ("network-timeout", "30".into()),
         ("tls-verify", "yes".into()),
         ("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5".into()),
-        // Windows takes seconds to prepare the shaders of the AI levels, so only once.
+        // Windows takes a while to prepare shaders, so only once.
         ("gpu-shader-cache-dir", crate::config::data_dir().join("shader-cache").to_string_lossy().into_owned()),
     ];
     if settings.audio_passthrough {
@@ -534,8 +530,6 @@ impl Player {
             rtx: String::new(),
             rtx_since: Instant::now(),
             rtx_holds: false,
-            rtx_size: (Vec2::ZERO, Instant::now()),
-            shader: "",
             makes_hdr: false,
             window,
             hdr_seen: Cell::default(),
@@ -691,9 +685,6 @@ impl Player {
         settings.volume = self.volume;
         settings.max_bitrate = self.settings.max_bitrate;
         settings.subtitle_language.clone_from(&self.settings.subtitle_language);
-        settings.rtx_upscaling = self.settings.rtx_upscaling;
-        settings.rtx_tuning = self.settings.rtx_tuning;
-        settings.rtx_cleaning = self.settings.rtx_cleaning;
         settings.rtx_frames = self.settings.rtx_frames;
         settings.rtx_model = self.settings.rtx_model;
         settings.rtx_rife = self.settings.rtx_rife;
@@ -1398,7 +1389,7 @@ impl Player {
             self.pending_seek = None;
         }
 
-        self.enhance(&s, size);
+        self.enhance(&s);
 
         let loading = !s.started || self.preparing.is_loading();
         let held = s.paused || loading || self.menu.is_some() || self.dragging_seek.is_some() || self.dragging_volume;
@@ -1946,7 +1937,7 @@ impl Player {
                 rows.push(MenuRow::plain("Technical details", MenuAction::Stats));
                 rows
             }
-            Menu::Rtx | Menu::RtxUpscaling | Menu::RtxFrames | Menu::RtxFiles => self.rtx_rows(menu, s),
+            Menu::Rtx | Menu::RtxFrames | Menu::RtxFiles => self.rtx_rows(menu, s),
             Menu::Devices => self
                 .devices
                 .value
@@ -2085,7 +2076,7 @@ impl Player {
         let width = match menu {
             Menu::Speed => 170.0,
             Menu::Quality => 250.0,
-            Menu::Rtx | Menu::RtxUpscaling | Menu::RtxFrames | Menu::RtxFiles => 420.0,
+            Menu::Rtx | Menu::RtxFrames | Menu::RtxFiles => 420.0,
             Menu::Devices => 280.0,
             Menu::Audio | Menu::Subtitles => 400.0,
             Menu::FindSubtitles => 560.0,

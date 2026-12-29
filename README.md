@@ -6,8 +6,8 @@ A fast, native [Jellyfin](https://jellyfin.org) client for Windows 11, written i
 
 - **Plays the original file.** Video goes through libmpv with FFmpeg, so HEVC, AV1, VP9, H.264, MPEG-2, VC-1, Dolby and DTS audio, and ASS, PGS and SRT subtitles play without the server converting them. If a file won't open, the app asks the server to convert it.
 - **Hardware decoding, HDR and Dolby Vision** through mpv's Direct3D 11 output.
-- **NVIDIA RTX.** Upscaling at named levels, frame generation up to 6x, and RTX HDR, in the player's own RTX menu. See [NVIDIA RTX](#nvidia-rtx).
-- **The same kind of features on AMD and other cards**, with open models and AMD's own frame generation. See [AMD and other cards](#amd-and-other-cards).
+- **NVIDIA RTX.** Frame generation up to 6x and RTX HDR, in the player's own RTX menu. See [NVIDIA RTX](#nvidia-rtx).
+- **The same kind of features on AMD and other cards**, with the open model RIFE. See [AMD and other cards](#amd-and-other-cards).
 - **Couch mode** for a TV and a gamepad. See [Couch mode](#couch-mode).
 - **Downloads for offline use**, with progress that goes back to the server later.
 - **Light on resources.** The interface is drawn by the graphics card, only redraws when something changes, and lays out only what is on screen.
@@ -54,18 +54,16 @@ A on a text field opens a keyboard on the screen.
 
 "RTX" in the player (or R) opens a menu with:
 
-- **Upscaling**, for video smaller than the window. "Driver" uses the driver's own filter at the level set in the NVIDIA app, under System > Video. Low, Medium, High and Ultra are NVIDIA's quality levels, from fastest to most detailed. "Video is" picks the model for the kind of video, and "If it fills the window" can remove noise or sharpen when there is nothing to enlarge. Video in HDR is not upscaled.
 - **Frame generation** at 2x, 4x or 6x. RTX 40 and 50 cards use NVIDIA's, which older cards can't run. RTX 20 and 30 cards use the open model RIFE instead, which comes with the app. It is heavier, so start with 2x, and choose "Fast" under "Quality" if the frame rates say that it is too much for the card. "Method" switches newer cards to RIFE as well. 24 frames a second become 48, 96 or 144. Frames beyond what the screen shows in a second are lost, and the menu says so.
 - **RTX HDR**, which turns normal video into HDR while HDR is on in Windows.
 - **Show frame rates**, a small display with the original frame rate and the measured new one.
 
-The levels and NVIDIA's frame generation need a part of NVIDIA's Video Effects SDK (236 MB, or 50 MB for RTX 20 and 30) and driver 570.65 or later. The app downloads it from NVIDIA once you accept NVIDIA's license in the menu, checks it, and keeps it in `%LOCALAPPDATA%\StinkerFin\nvidia`. Until then, the driver's filter steps in. If something doesn't work on your card, the menu says why, and the rest goes on.
+NVIDIA's frame generation needs a part of NVIDIA's Video Effects SDK (187 MB) and driver 570.65 or later. RTX 20 and 30 cards don't need it. The app downloads it from NVIDIA once you accept NVIDIA's license in the menu, checks it, and keeps it in `%LOCALAPPDATA%\StinkerFin\nvidia`. If something doesn't work on your card, the menu says why, and the rest goes on.
 
 ## AMD and other cards
 
 NVIDIA's libraries only run on RTX cards. On all others, the button is called "AI" and opens "Enhance video", where other methods do the same jobs. All of it comes with the app.
 
-- **Upscaling.** Low is AMD's FSR 1. Medium and High are the open AI model ArtCNN in two sizes. "Video is: Noisy or soft" picks a version of it that also cleans and sharpens. The first time, the picture stops for a few seconds while Windows prepares the model. Where there is little to enlarge (less than 1.3 times), all levels use FSR.
 - **Frame generation** at 2x, 4x or 6x with RIFE, on any card with Vulkan.
 - **Normal video to HDR**, while HDR is on in Windows. The player does this with a fixed formula, not with AI as RTX HDR does.
 
@@ -149,9 +147,8 @@ packaging/build.sh      # writes dist/StinkerFin-Setup-<version>.exe
 | `src/api.rs` | Jellyfin HTTP client, data model, device profile |
 | `src/mpv.rs` | libmpv bindings and event thread |
 | `src/player.rs` | Playback session, controls, progress reports |
-| `src/rtx/` | RTX levels and frame generation: a filter in mpv that runs NVIDIA's libraries or RIFE |
+| `src/rtx/` | Frame generation: a filter in mpv that runs NVIDIA's libraries or RIFE |
 | `rife/` | `rife.dll`: frame generation for older cards, with ncnn and Vulkan |
-| `assets/shaders/` | mpv shaders that enlarge the picture on cards that aren't RTX. `tools/artcnn.py` makes the ArtCNN ones from the originals |
 | `src/couch.rs`, `src/pad.rs` | Couch mode, on-screen keyboard, gamepads |
 | `src/offline.rs` | Videos on this PC, and progress for the server |
 | `src/ass.rs` | Draws the controls as vector shapes inside mpv |

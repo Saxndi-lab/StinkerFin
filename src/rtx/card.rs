@@ -30,11 +30,6 @@ impl Card {
     pub fn needs_rife(self) -> bool {
         !self.is_rtx() || matches!(self, Self::Nvidia(major, minor) if (major, minor) < (8, 9))
     }
-
-    /// Whether there are NVIDIA's models for noisy video, which start with RTX 30.
-    pub fn cleans(self) -> bool {
-        !matches!(self, Self::Nvidia(..8, _))
-    }
 }
 
 static CARD: OnceLock<Card> = OnceLock::new();
@@ -47,7 +42,9 @@ pub fn card() -> Card {
     }
     if !ASKED.swap(true, Ordering::Relaxed) {
         crate::tasks::spawn(|| {
-            let _ = CARD.set(look());
+            let card = look();
+            let _ = CARD.set(card);
+            super::files::tidy(card);
         });
     }
     Card::Looking
@@ -103,11 +100,11 @@ mod tests {
 
     #[test]
     fn older_cards_get_what_they_can_do() {
-        let of = |major, minor| (Card::Nvidia(major, minor).needs_rife(), Card::Nvidia(major, minor).cleans());
-        assert_eq!(of(7, 5), (true, false)); // RTX 20
-        assert_eq!(of(8, 6), (true, true)); // RTX 30
-        assert_eq!(of(8, 9), (false, true)); // RTX 40
-        assert_eq!(of(12, 0), (false, true)); // RTX 50
+        let of = |major, minor| Card::Nvidia(major, minor).needs_rife();
+        assert!(of(7, 5)); // RTX 20
+        assert!(of(8, 6)); // RTX 30
+        assert!(!of(8, 9)); // RTX 40
+        assert!(!of(12, 0)); // RTX 50
         assert!(!Card::Looking.needs_rife() && Card::Looking.is_rtx());
         // GTX 10 and other makers.
         for card in [Card::Nvidia(6, 1), Card::Amd, Card::Other] {

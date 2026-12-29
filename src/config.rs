@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::APP_NAME;
-use crate::rtx::{Cleaning, Level, Tuning};
 
 /// What the banner at the top of the home page shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,12 +75,8 @@ pub struct Settings {
     pub scroll_speed: f32,
     pub hardware_decoding: bool,
     pub hdr_output: bool,
-    /// What NVIDIA RTX cards do for the picture, chosen in the player.
-    #[serde(deserialize_with = "Level::read")]
-    pub rtx_upscaling: Level,
-    pub rtx_tuning: Tuning,
-    pub rtx_cleaning: Cleaning,
-    /// How many frames there are for each one of the video.
+    /// How many frames there are for each one of the video. This and what follows is chosen in
+    /// the player, for all makes of graphics cards.
     pub rtx_frames: u32,
     /// From 0 for the fastest to 2 for the best frames.
     pub rtx_model: u32,
@@ -132,9 +127,6 @@ impl Default for Settings {
             scroll_speed: 1.0,
             hardware_decoding: true,
             hdr_output: true,
-            rtx_upscaling: Level::Off,
-            rtx_tuning: Tuning::Standard,
-            rtx_cleaning: Cleaning::Nothing,
             rtx_frames: 1,
             rtx_model: 1,
             rtx_rife: false,
