@@ -2,6 +2,7 @@ pub mod browse;
 pub mod cast;
 pub mod detail;
 pub mod downloads;
+pub mod glance;
 pub mod login;
 pub mod look;
 pub mod offline;
@@ -20,7 +21,7 @@ use crate::config::Settings;
 use crate::discord::Status;
 use crate::images::Images;
 use crate::offline::Offline;
-use crate::seerr::{Seerr, Title};
+use crate::seerr::{Seerr, Shelf, Title};
 use crate::tasks::Load;
 use crate::update::Updater;
 
@@ -33,12 +34,16 @@ pub enum Action {
     Play(Item, Option<f64>, TrackChoice),
     Favorite(String, bool),
     Played(String, bool),
+    /// Take this episode out of "Next up".
+    NotNext(Item),
     /// Keep every episode of this show on this PC, or only the unwatched ones.
     DownloadShow(String, bool),
     /// Opens the list of what is on this PC.
     ShowOffline,
     /// A title from Seerr, which may not be in the library.
     OpenTitle(Box<Title>),
+    /// All of a list from Seerr.
+    OpenShelf(Shelf),
     /// Connect to a device to play on, or leave the current one.
     Cast(Option<Device>),
     /// Watch together: start a group with this name, or join one by its id.
@@ -72,5 +77,6 @@ pub struct Cx<'a> {
     pub discord: Status,
     pub seerr: &'a Load<Arc<Seerr>>,
     pub updates: &'a Updater,
+    pub glance: &'a mut glance::Glance,
     pub actions: Vec<Action>,
 }

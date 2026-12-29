@@ -8,8 +8,8 @@ use egui_phosphor::regular as icon;
 
 use super::theme::{self, Weight, font};
 use super::widgets::{
-    CARD_TEXT, CardShape, PAGE_MARGIN, card, card_row, cover_image_from_top, error_notice, gradient, icon_button, icon_text, notice,
-    placeholder_icon, primary_button, skeleton_row, text_block,
+    CARD_TEXT, CardShape, PAGE_MARGIN, Place, banner_art, banner_height, banner_shade, card, card_in, card_row, cover_image_from_top,
+    error_notice, fading_image, icon_button, icon_text, notice, placeholder_icon, primary_button, row, skeleton_row, text_block,
 };
 use super::{Action, Cx, look, requests};
 use crate::api::{Client, Ideas, Item, ItemList, LibraryQuery, SortBy, unreachable};
@@ -29,11 +29,67 @@ pub struct Home {
     suggestions: Load<Vec<Item>>,
     /// The suggestion on show. It stays when the list around it changes.
     suggested: Option<String>,
+    turning: Turning,
     ideas: Load<Ideas>,
     /// From Seerr, for titles the library doesn't have.
     missing: Load<Vec<Title>>,
     missing_current: bool,
     unsaved: bool,
+}
+
+/// How long a suggestion stays before the next one comes, and how long they blend.
+const STAY: f64 = 10.0;
+const BLEND: f64 = 1.4;
+/// The same where the user asked for another one.
+const QUICK_BLEND: f64 = 0.35;
+
+/// The banner's way from one suggestion to the next.
+#[derive(Default)]
+struct Turning {
+    /// Since when the suggestion on show waits for its turn to end. `None` while it has to stay.
+    waiting: Option<f64>,
+    /// The one before, when the change began, and how long it takes.
+    from: Option<(Item, f64, f64)>,
+    /// To notice that the page wasn't drawn for a while.
+    pass: u64,
+}
+
+impl Turning {
+    /// What the picture and text blend from, and how far that is from 0 to 1.
+    fn blend(&mut self, ctx: &egui::Context) -> Option<(Item, f32)> {
+        let (item, since, takes) = self.from.as_ref()?;
+        let done = (ctx.input(|i| i.time) - since) / takes;
+        if done >= 1.0 {
+            self.from = None;
+            return None;
+        }
+        ctx.request_repaint();
+        Some((item.clone(), egui::emath::easing::quadratic_in_out(done as f32)))
+    }
+
+    /// Whether it is time for the next one. `hold` starts the wait all over.
+    fn is_due(&mut self, ctx: &egui::Context, hold: bool) -> bool {
+        let now = ctx.input(|i| i.time);
+        let pass = ctx.cumulative_pass_nr();
+        let away = pass > self.pass + 1;
+        self.pass = pass;
+        if hold || away || self.from.is_some() {
+            self.waiting = None;
+        }
+        if hold {
+            return false;
+        }
+        let left = self.waiting.get_or_insert(now).to_owned() + STAY - now;
+        if left > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        }
+        left <= 0.0
+    }
+
+    fn go(&mut self, ctx: &egui::Context, from: &Item, takes: f64) {
+        self.from = Some((from.clone(), ctx.input(|i| i.time), takes));
+        ctx.request_repaint();
+    }
 }
 
 const RESUME: &str = "resume";
@@ -161,9 +217,21 @@ impl Home {
                 _ => {}
             }
         }
+        if id == NEXT_UP {
+            let items = shown_next(&self.next_up, cx).unwrap_or_default();
+            if !items.is_empty() {
+                let shape = CardShape::Landscape;
+                let width = shape.row_width(size);
+                row(ui, "Next up", |ui| {
+                    for item in items {
+                        ui.push_id(&item.id, |ui| card_in(ui, cx, item, shape, width, Place::NextUp));
+                    }
+                });
+            }
+            return;
+        }
         let (title, load, shape) = match id {
             RESUME => ("Continue watching".to_owned(), &self.resume, Some(CardShape::Landscape)),
-            NEXT_UP => ("Next up".to_owned(), &self.next_up, Some(CardShape::Landscape)),
             _ => match self.latest.iter().find(|(v, _)| v.id == id) {
                 Some((view, load)) => (format!("New in {}", view.name), load, None),
                 None => return,
@@ -171,8 +239,6 @@ impl Home {
         };
         match &load.value {
             Some(items) => card_row(ui, cx, &title, items, shape),
-            // Often empty, so a placeholder would only flash.
-            None if id == NEXT_UP => {}
             None if load.is_loading() => skeleton_row(ui, &title, shape.unwrap_or(CardShape::Poster), size),
             None => {}
         }
@@ -187,27 +253,42 @@ impl Home {
                 let shown = self.suggested.as_ref().and_then(|id| ideas.iter().position(|i| i.id == *id)).unwrap_or(0);
                 // The neighbours load ahead, so clicking through is instant.
                 let around = [(shown + 1) % ideas.len(), (shown + ideas.len() - 1) % ideas.len()];
-                let width = hero_art(vec2(ui.available_width(), hero_height(ui))).x * ui.ctx().pixels_per_point();
-                for backdrop in around.iter().filter_map(|n| ideas[*n].backdrop()) {
-                    cx.images.get(ui.ctx(), cx.client, &backdrop, width);
-                }
-                if let Some(next) = hero(ui, cx, &ideas[shown], Some((shown, ideas.len()))) {
+                let size = vec2(ui.available_width(), banner_height(ui));
+                let width = banner_art(egui::Rect::from_min_size(egui::Pos2::ZERO, size)).width() * ui.ctx().pixels_per_point();
+                let [next_ready, _] = around.map(|n| match ideas[n].backdrop() {
+                    Some(backdrop) => cx.images.get(ui.ctx(), cx.client, &backdrop, width).is_some_and(|i| i.1 >= 1.0),
+                    None => true,
+                });
+                let blend = self.turning.blend(ui.ctx());
+                let from = blend.as_ref().map(|(item, done)| (item, *done));
+                let hero = hero(ui, cx, &ideas[shown], Some((shown, ideas.len())), from);
+                // Not while the user reads, chooses or does something else.
+                let hold = !cx.settings.look.banner_turns
+                    || ideas.len() < 2
+                    || hero.in_use
+                    || egui::Popup::is_any_open(ui.ctx())
+                    || ui.input(|i| !i.focused || i.events.iter().any(is_action));
+                let due = self.turning.is_due(ui.ctx(), hold) && next_ready;
+                let to = hero.go_to.map(|n| (n, QUICK_BLEND)).or(due.then_some((around[0], BLEND)));
+                if let Some((next, takes)) = to {
+                    self.turning.go(ui.ctx(), &ideas[shown], takes);
                     self.suggested = Some(ideas[next].id.clone());
                 }
                 return true;
             }
             // Keeps the page from jumping once the suggestions arrive.
             Banner::Suggestion if self.suggestions.is_loading() => {
-                ui.allocate_space(vec2(ui.available_width(), hero_height(ui)));
+                ui.allocate_space(vec2(ui.available_width(), banner_height(ui)));
                 return true;
             }
             Banner::Suggestion | Banner::Continue => {}
         }
-        let lists = [&self.resume, &self.next_up].into_iter().chain(self.latest.iter().map(|l| &l.1));
-        let mut items = lists.filter_map(|l| l.value.as_ref()).flatten();
+        let next = shown_next(&self.next_up, cx).into_iter().flatten();
+        let latest = self.latest.iter().filter_map(|l| l.1.value.as_ref()).flatten();
+        let mut items = self.resume.value.iter().flatten().chain(next).chain(latest);
         match items.find(|i| i.backdrop().is_some()) {
             Some(item) => {
-                hero(ui, cx, item, None);
+                hero(ui, cx, item, None, None);
                 true
             }
             None => false,
@@ -238,57 +319,53 @@ impl Home {
     }
 }
 
-const BACKDROP: f32 = 16.0 / 9.0;
-
-/// Most of the page, with a glimpse of the first row below, but no more than the picture has.
-fn hero_height(ui: &Ui) -> f32 {
-    (ui.available_height() * 0.78).min(ui.available_width() / BACKDROP).max(320.0)
+/// Whether this is the user doing something, more than moving the mouse.
+fn is_action(event: &egui::Event) -> bool {
+    use egui::Event;
+    matches!(event, Event::Key { .. } | Event::PointerButton { .. } | Event::MouseWheel { .. } | Event::Touch { .. })
 }
 
-/// How large the picture is on a banner of this size: all of it, as high as the banner.
-fn hero_art(banner: egui::Vec2) -> egui::Vec2 {
-    vec2((banner.y * BACKDROP).min(banner.x), banner.y)
+/// The episodes in "Next up", without the ones the user took out.
+fn shown_next<'a>(list: &'a Load<Vec<Item>>, cx: &Cx) -> Option<Vec<&'a Item>> {
+    let items = list.value.as_ref()?;
+    Some(items.iter().filter(|i| cx.settings.is_next(&cx.client.user_id, &i.id)).take(20).collect())
+}
+
+struct Hero {
+    /// The number of the suggestion to go to.
+    go_to: Option<usize>,
+    /// The mouse is on the text or a button, or the banner is out of sight.
+    in_use: bool,
 }
 
 /// A large picture with the title and buttons. For a suggestion, `place` is its number
-/// and how many there are, and the result is the number of the one to go to.
-fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, place: Option<(usize, usize)>) -> Option<usize> {
-    let height = hero_height(ui);
+/// and how many there are, and `from` is the one it replaces with how far that is.
+fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, place: Option<(usize, usize)>, from: Option<(&Item, f32)>) -> Hero {
+    let height = banner_height(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
-    // On the right, because the text is on the left. The page's colour fills what is left over.
-    let art = egui::Align2::RIGHT_TOP.align_size_within_rect(hero_art(rect.size()), rect);
-    cover_image_from_top(ui, cx, art, item.backdrop().as_ref(), placeholder_icon(item));
-    let clear = egui::Color32::TRANSPARENT;
-    if art.min.x > rect.min.x + 0.5 {
-        gradient(ui, art.with_max_x(art.min.x + art.width() * 0.3), [theme::bg(), clear, theme::bg(), clear]);
+    let art = banner_art(rect);
+    let picture = item.backdrop();
+    match (from, &picture) {
+        (Some((old, done)), Some(new)) if old.backdrop().is_some() => {
+            cover_image_from_top(ui, cx, art, old.backdrop().as_ref(), "");
+            fading_image(ui, cx, art, new, done);
+        }
+        _ => cover_image_from_top(ui, cx, art, picture.as_ref(), placeholder_icon(item)),
     }
-    let shade = theme::bg().gamma_multiply(0.92);
-    gradient(ui, rect.with_max_x(rect.center().x + rect.width() * 0.25), [shade, clear, shade, clear]);
-    gradient(ui, rect.with_min_y(rect.max.y - (height * 0.5).min(300.0)), [clear, clear, theme::bg(), theme::bg()]);
+    banner_shade(ui, rect);
 
     let width = (rect.width() * 0.5).clamp(300.0, 620.0).min(rect.width() - 2.0 * PAGE_MARGIN);
     let x = rect.min.x + PAGE_MARGIN;
-    let mut y = rect.max.y - 190.0;
-    let title = item.card_title();
-    let at = egui::pos2(x, y - 48.0);
-    if place.is_some() {
-        let above = egui::pos2(x, at.y - 22.0);
-        text_block(ui, above, width, 1, font(13.5, Weight::SemiBold), theme::accent(), "Suggested for you");
-    }
-    y = at.y + text_block(ui, at, width, 1, font(36.0, Weight::Bold), theme::TEXT, title).y + 6.0;
-    let mut facts: Vec<String> = vec![];
-    let subtitle = item.card_subtitle();
-    if !subtitle.is_empty() {
-        facts.push(subtitle);
-    }
-    if let Some(r) = item.community_rating {
-        facts.push(format!("★ {r:.1}"));
-    }
-    facts.extend(item.genres.iter().take(2).cloned());
-    y += text_block(ui, egui::pos2(x, y), width, 1, font(14.0, Weight::Medium), theme::MUTED, &facts.join("  ·  ")).y + 8.0;
-    if let Some(text) = &item.overview {
-        text_block(ui, egui::pos2(x, y), width, 3, font(14.0, Weight::Regular), theme::TEXT, text);
-    }
+    // The old text goes before the new one comes, because both at once can't be read.
+    let (item, seen) = match from {
+        Some((old, done)) if done < 0.5 => (old, 1.0 - 2.0 * done),
+        Some((_, done)) => (item, 2.0 * done - 1.0),
+        None => (item, 1.0),
+    };
+    ui.scope(|ui| {
+        ui.multiply_opacity(seen);
+        hero_text(ui, rect, width, item, place.is_some());
+    });
     let buttons = egui::Rect::from_min_size(egui::pos2(x, rect.max.y - 56.0), vec2(width, 46.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(buttons), |ui| {
         ui.horizontal(|ui| {
@@ -307,13 +384,39 @@ fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, place: Option<(usize, usize)>) ->
             }
         });
     });
-    let pages = place.filter(|p| p.1 > 1).and_then(|(shown, count)| {
+    let go_to = place.filter(|p| p.1 > 1).and_then(|(shown, count)| {
         let room = rect.width() - 2.0 * PAGE_MARGIN - 230.0;
         pager(ui, rect.right_bottom() - vec2(PAGE_MARGIN, 34.0), room, shown, count)
     });
     // All of the picture, not only the button.
     couch::show_row(ui, rect);
-    pages
+    let text = egui::Rect::from_min_max(egui::pos2(x, rect.max.y - 270.0), buttons.max);
+    let controls = rect.with_min_y(buttons.min.y);
+    let in_use = !ui.is_rect_visible(rect) || ui.rect_contains_pointer(text) || ui.rect_contains_pointer(controls);
+    Hero { go_to, in_use }
+}
+
+fn hero_text(ui: &Ui, rect: egui::Rect, width: f32, item: &Item, suggested: bool) {
+    let x = rect.min.x + PAGE_MARGIN;
+    let at = egui::pos2(x, rect.max.y - 238.0);
+    if suggested {
+        let above = egui::pos2(x, at.y - 22.0);
+        text_block(ui, above, width, 1, font(13.5, Weight::SemiBold), theme::accent(), "Suggested for you");
+    }
+    let mut y = at.y + text_block(ui, at, width, 1, font(36.0, Weight::Bold), theme::TEXT, item.card_title()).y + 6.0;
+    let mut facts: Vec<String> = vec![];
+    let subtitle = item.card_subtitle();
+    if !subtitle.is_empty() {
+        facts.push(subtitle);
+    }
+    if let Some(r) = item.community_rating {
+        facts.push(format!("★ {r:.1}"));
+    }
+    facts.extend(item.genres.iter().take(2).cloned());
+    y += text_block(ui, egui::pos2(x, y), width, 1, font(14.0, Weight::Medium), theme::MUTED, &facts.join("  ·  ")).y + 8.0;
+    if let Some(text) = &item.overview {
+        text_block(ui, egui::pos2(x, y), width, 3, font(14.0, Weight::Regular), theme::TEXT, text);
+    }
 }
 
 /// Arrows with a dot for each suggestion between them, ending at `right`. Where the

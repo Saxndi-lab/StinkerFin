@@ -813,8 +813,9 @@ impl Client {
         Ok(found)
     }
 
+    /// More than there is room for, because the user may have taken some out.
     pub fn next_up(&self, series: Option<&str>) -> Result<Vec<Item>> {
-        let mut q = vec![("userId", self.user_id.as_str()), ("limit", "20"), ("fields", ITEM_FIELDS)];
+        let mut q = vec![("userId", self.user_id.as_str()), ("limit", "50"), ("fields", ITEM_FIELDS)];
         match series {
             Some(id) => q.push(("seriesId", id)),
             // Resumable episodes already show under "Continue watching".

@@ -45,6 +45,8 @@ pub struct HomeRow {
 #[serde(default)]
 pub struct Look {
     pub banner: Banner,
+    /// Whether the banner goes on to the next suggestion by itself.
+    pub banner_turns: bool,
     /// In the user's order. Rows that aren't listed come after these.
     pub rows: Vec<HomeRow>,
     pub card_size: CardSize,
@@ -58,6 +60,7 @@ impl Default for Look {
     fn default() -> Self {
         Self {
             banner: Banner::default(),
+            banner_turns: true,
             rows: vec![],
             card_size: CardSize::default(),
             accent: [157, 123, 255],
@@ -73,6 +76,8 @@ pub struct Settings {
     pub look: Look,
     /// How far a turn of the mouse wheel goes, compared to the usual.
     pub scroll_speed: f32,
+    /// The episodes the user took out of "Next up", because Jellyfin has no way to do that.
+    pub not_next: Vec<NotNext>,
     pub hardware_decoding: bool,
     pub hdr_output: bool,
     /// How many frames there are for each one of the video. This and what follows is chosen in
@@ -114,7 +119,40 @@ pub struct Settings {
     pub omdb_key: String,
 }
 
+/// An episode that isn't wanted in "Next up", and whose list that is.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotNext {
+    pub user: String,
+    pub episode: String,
+}
+
+/// More than anyone removes by hand. The oldest are long watched or forgotten by then.
+const MOST_NOT_NEXT: usize = 500;
+
 impl Settings {
+    /// Whether the user left this episode in "Next up".
+    pub fn is_next(&self, user: &str, episode: &str) -> bool {
+        !self.not_next.iter().any(|n| n.episode == episode && n.user == user)
+    }
+
+    /// How many episodes this user took out of "Next up".
+    pub fn count_not_next(&self, user: &str) -> usize {
+        self.not_next.iter().filter(|n| n.user == user).count()
+    }
+
+    pub fn restore_next(&mut self, user: &str) {
+        self.not_next.retain(|n| n.user != user);
+    }
+
+    pub fn remove_from_next(&mut self, user: &str, episode: &str) {
+        if self.is_next(user, episode) {
+            self.not_next.push(NotNext { user: user.to_owned(), episode: episode.to_owned() });
+            let extra = self.not_next.len().saturating_sub(MOST_NOT_NEXT);
+            self.not_next.drain(..extra);
+        }
+    }
+
     pub fn has_seerr(&self) -> bool {
         !self.seerr_address.trim().is_empty() && !self.seerr_key.trim().is_empty()
     }
@@ -125,6 +163,7 @@ impl Default for Settings {
         Self {
             look: Look::default(),
             scroll_speed: 1.0,
+            not_next: vec![],
             hardware_decoding: true,
             hdr_output: true,
             rtx_frames: 1,
@@ -413,6 +452,22 @@ mod secret {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_up_leaves_out_what_this_user_removed() {
+        let mut settings = Settings::default();
+        settings.remove_from_next("me", "a");
+        settings.remove_from_next("me", "a");
+        settings.remove_from_next("you", "b");
+        assert!(!settings.is_next("me", "a") && settings.is_next("you", "a") && settings.is_next("me", "b"));
+        assert_eq!(settings.count_not_next("me"), 1);
+        settings.restore_next("me");
+        assert!(settings.is_next("me", "a") && !settings.is_next("you", "b"));
+        for n in 0..=MOST_NOT_NEXT {
+            settings.remove_from_next("me", &n.to_string());
+        }
+        assert!(settings.is_next("me", "0") && !settings.is_next("me", "1"));
+    }
 
     #[test]
     fn one_unreadable_setting_does_not_cost_the_rest() {

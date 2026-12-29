@@ -1,5 +1,6 @@
 //! Movies and shows to request through Seerr: discovery, search, and one title's page.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use egui::{Align2, Color32, CursorIcon, Rect, ScrollArea, Sense, Ui, pos2, vec2};
@@ -8,12 +9,13 @@ use egui_phosphor::regular as icon;
 use super::browse::SearchBox;
 use super::theme::{self, Weight, font, icon_font};
 use super::widgets::{
-    CARD_TEXT, CardShape, PAGE_MARGIN, cover_image, cover_image_from_top, error_notice, gradient, icon_text, notice, pill, primary_button,
-    row, score_pills, segments, section_title, text_block,
+    CARD_TEXT, CardShape, PAGE_MARGIN, cover_image, error_notice, icon_text, notice, pill, primary_button, row, row_with_more, score_pills, segments,
+    section_title, text_block, title_banner,
 };
 use super::{Action, Cx};
 use crate::api::Item;
-use crate::seerr::{Availability, Kind, Quality, Seerr, Title};
+use crate::couch;
+use crate::seerr::{Availability, Kind, Quality, Seerr, Shelf, Shelved, Title};
 use crate::tasks::Load;
 use crate::web::{self, Scores};
 
@@ -65,6 +67,10 @@ fn title_card(ui: &mut Ui, cx: &mut Cx, title: &Title, width: f32) {
     let used = text_block(ui, pos2(rect.min.x, y), width, 1, font(13.5, Weight::Medium), theme::TEXT, title.name()).y;
     let at = pos2(rect.min.x, y + used + 2.0);
     text_block(ui, at, width, 1, font(12.0, Weight::Regular), theme::MUTED, &kind_and_year(title));
+    let rests = if couch::without_mouse(ui.ctx()) { response.has_focus() } else { response.hovered() };
+    if rests {
+        cx.glance.rest_on(ui.ctx(), title, art);
+    }
     if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
         cx.actions.push(Action::OpenTitle(Box::new(title.clone())));
     }
@@ -75,16 +81,61 @@ pub fn kind_and_year(title: &Title) -> String {
     title.year().map_or(kind.into(), |y| format!("{kind}  ·  {y}"))
 }
 
+/// Its kind, year, length and genres.
+pub fn title_facts(title: &Title, scores: Option<&Scores>) -> String {
+    let mut facts = vec![kind_and_year(title)];
+    facts.extend(title.runtime.filter(|m| *m > 0).map(|m| format!("{m} min")));
+    // From The Movie Database, so not next to another score out of 10.
+    let imdb = scores.and_then(|s| s.imdb);
+    facts.extend(title.vote_average.filter(|v| *v > 0.0 && imdb.is_none()).map(|v| format!("★ {v:.1}")));
+    facts.extend(title.genres.iter().take(3).map(|g| g.name.clone()));
+    facts.join("  ·  ")
+}
+
+/// Needs the title's details, for its number at IMDb. Runs on a worker.
+pub fn title_scores(seerr: &Seerr, title: &Title, omdb_key: &str) -> Scores {
+    let mut found = seerr.scores(title.media_type, title.id).unwrap_or_default();
+    web::complete_scores(&mut found, title.imdb_id(), omdb_key);
+    found
+}
+
+/// Always takes up a line, so that what is below doesn't move when the scores arrive.
+pub fn score_line(ui: &mut Ui, title: &Title, scores: Option<&Scores>, failed: bool) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(28.0);
+        let note = match scores {
+            Some(s) if *s != Scores::default() => return score_pills(ui, s, title.imdb_id()),
+            Some(_) => "No IMDb or Rotten Tomatoes score found",
+            None if failed => "",
+            None => "Looking up scores…",
+        };
+        ui.label(egui::RichText::new(note).font(font(13.0, Weight::Regular)).color(theme::MUTED));
+    });
+}
+
 pub fn title_row(ui: &mut Ui, cx: &mut Cx, heading: &str, titles: &[Title]) {
     if titles.is_empty() {
         return;
     }
     let width = CardShape::Poster.row_width(cx.settings.look.card_size);
-    row(ui, heading, |ui| {
-        for t in titles {
-            ui.push_id((t.id, t.media_type == Kind::Tv), |ui| title_card(ui, cx, t, width));
-        }
-    });
+    row(ui, heading, |ui| cards(ui, cx, titles, width));
+}
+
+fn cards(ui: &mut Ui, cx: &mut Cx, titles: &[Title], width: f32) {
+    for t in titles {
+        ui.push_id((t.id, t.media_type == Kind::Tv), |ui| title_card(ui, cx, t, width));
+    }
+}
+
+/// The start of a shelf, whose heading opens all of it.
+fn shelf_row(ui: &mut Ui, cx: &mut Cx, shelf: Shelf, titles: &[Title]) {
+    if titles.is_empty() {
+        return;
+    }
+    let width = CardShape::Poster.row_width(cx.settings.look.card_size);
+    if row_with_more(ui, shelf.name(), |ui| cards(ui, cx, titles, width)) {
+        cx.actions.push(Action::OpenShelf(shelf));
+    }
 }
 
 /// Posters on as many lines as they need.
@@ -120,8 +171,8 @@ pub fn no_seerr(ui: &mut Ui, cx: &mut Cx) {
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Tab {
     #[default]
-    Mine,
     Discover,
+    Mine,
 }
 
 #[derive(Default)]
@@ -130,9 +181,8 @@ pub struct Requests {
     search: SearchBox,
     results: List,
     mine: List,
-    trending: List,
-    movies: List,
-    shows: List,
+    /// In the order of `Shelf::ALL`.
+    shelves: [List; Shelf::ALL.len()],
 }
 
 impl Requests {
@@ -144,16 +194,10 @@ impl Requests {
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let Some(seerr) = cx.seerr.value.clone() else { return no_seerr(ui, cx) };
-        for load in [&mut self.results, &mut self.mine, &mut self.trending, &mut self.movies, &mut self.shows] {
+        for load in [&mut self.results, &mut self.mine].into_iter().chain(&mut self.shelves) {
             load.poll();
         }
         let ctx = ui.ctx().clone();
-        let start = |load: &mut List, job: fn(&Seerr) -> Result<Vec<Title>, String>| {
-            if load.is_idle() {
-                let s = seerr.clone();
-                load.reload(&ctx, move || job(&s));
-            }
-        };
         if self.search.ui(ui, "Find a movie or show to request") {
             self.results = Load::default();
         }
@@ -173,18 +217,24 @@ impl Requests {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.add_space(PAGE_MARGIN);
-            segments(ui, &mut self.tab, &[(Tab::Mine, "Your requests"), (Tab::Discover, "Discover")], 34.0);
+            segments(ui, &mut self.tab, &[(Tab::Discover, "Discover"), (Tab::Mine, "Your requests")], 34.0);
         });
         let main = match self.tab {
             Tab::Mine => {
-                start(&mut self.mine, Seerr::my_requests);
+                if self.mine.is_idle() {
+                    let s = seerr.clone();
+                    self.mine.reload(&ctx, move || s.my_requests());
+                }
                 &self.mine
             }
             Tab::Discover => {
-                start(&mut self.trending, Seerr::trending);
-                start(&mut self.movies, |s| s.popular(Kind::Movie));
-                start(&mut self.shows, |s| s.popular(Kind::Tv));
-                &self.trending
+                for (shelf, load) in Shelf::ALL.into_iter().zip(&mut self.shelves) {
+                    if load.is_idle() {
+                        let s = seerr.clone();
+                        load.reload(&ctx, move || Ok(s.shelf(shelf, 1)?.titles));
+                    }
+                }
+                &self.shelves[0]
             }
         };
         if let (None, Some(e)) = (&main.value, main.error.clone()) {
@@ -211,10 +261,8 @@ impl Requests {
                     None => {}
                 },
                 Tab::Discover => {
-                    for (heading, load) in
-                        [("Trending", &self.trending), ("Popular movies", &self.movies), ("Popular shows", &self.shows)]
-                    {
-                        title_row(ui, cx, heading, load.value.as_deref().unwrap_or(&[]));
+                    for (shelf, load) in Shelf::ALL.into_iter().zip(&self.shelves) {
+                        shelf_row(ui, cx, shelf, load.value.as_deref().unwrap_or(&[]));
                     }
                 }
             }
@@ -238,6 +286,92 @@ impl Requests {
         }
         title_grid(ui, cx, found);
         ui.add_space(32.0);
+    }
+}
+
+/// All of a shelf in a grid, which gets longer as the user scrolls.
+pub struct ShelfPage {
+    shelf: Shelf,
+    titles: Vec<Title>,
+    /// How many pages of it are in `titles`.
+    pages: u32,
+    more: bool,
+    /// What is on its way, and whether it replaces what is there.
+    load: Load<Shelved>,
+    replace: bool,
+    stale: bool,
+}
+
+impl ShelfPage {
+    pub fn new(shelf: Shelf) -> Self {
+        Self { shelf, titles: vec![], pages: 0, more: true, load: Load::default(), replace: false, stale: false }
+    }
+
+    /// Fetches everything again the next time the page is drawn, for new requests. The old
+    /// titles stay until then, to keep the user's place.
+    pub fn reload(&mut self) {
+        self.stale = true;
+    }
+
+    fn take_in(&mut self) {
+        let Some(found) = self.load.value.take() else { return };
+        self.more = found.more;
+        if std::mem::take(&mut self.replace) {
+            self.titles.clear();
+        } else {
+            self.pages += 1;
+        }
+        // A title can move on to the next page while the user reads this one.
+        let mut known: HashSet<_> = self.titles.iter().map(|t| (t.id, t.media_type)).collect();
+        self.titles.extend(found.titles.into_iter().filter(|t| known.insert((t.id, t.media_type))));
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        ui.add_space(18.0);
+        ui.horizontal(|ui| {
+            ui.set_min_height(40.0);
+            // Next to the button that goes back.
+            ui.add_space(80.0);
+            ui.label(egui::RichText::new(self.shelf.name()).font(font(24.0, Weight::Bold)));
+        });
+        let Some(seerr) = cx.seerr.value.clone() else { return no_seerr(ui, cx) };
+        if self.load.poll() {
+            self.take_in();
+        }
+        let shelf = self.shelf;
+        if self.stale && !self.load.is_loading() {
+            self.stale = false;
+            self.replace = true;
+            let (s, pages) = (seerr.clone(), self.pages.max(1));
+            self.pages = pages;
+            self.load.reload(ui.ctx(), move || {
+                let mut all = s.shelf(shelf, 1)?;
+                for page in 2..=pages {
+                    let next = s.shelf(shelf, page)?;
+                    all.titles.extend(next.titles);
+                    all.more = next.more;
+                }
+                Ok(all)
+            });
+        }
+        ScrollArea::vertical().auto_shrink(false).id_salt("shelf").show(ui, |ui| {
+            ui.add_space(14.0);
+            title_grid(ui, cx, &self.titles);
+            let near_end = ui.cursor().min.y < ui.clip_rect().max.y + 900.0;
+            if self.load.is_loading() {
+                ui.add_space(20.0);
+                ui.vertical_centered(|ui| ui.spinner());
+            } else if let Some(e) = self.load.error.clone() {
+                if error_notice(ui, &e) {
+                    self.load = Load::default();
+                    self.stale = std::mem::take(&mut self.replace);
+                }
+            } else if near_end && self.more {
+                let page = self.pages + 1;
+                self.load.reload(ui.ctx(), move || seerr.shelf(shelf, page));
+            }
+            ui.add_space(32.0);
+        });
     }
 }
 
@@ -286,11 +420,7 @@ impl TitlePage {
             self.title = full.clone();
             if self.scores.is_idle() {
                 let (s, title, key) = (seerr.clone(), full.clone(), cx.settings.omdb_key.clone());
-                self.scores.reload(ui.ctx(), move || {
-                    let mut found = s.scores(title.media_type, title.id).unwrap_or_default();
-                    web::complete_scores(&mut found, title.imdb_id(), &key);
-                    Ok(found)
-                });
+                self.scores.reload(ui.ctx(), move || Ok(title_scores(&s, &title, &key)));
             }
         }
         self.scores.poll();
@@ -301,18 +431,9 @@ impl TitlePage {
             cx.actions.push(Action::Requested);
         }
         ScrollArea::vertical().id_salt("title").auto_shrink(false).show(ui, |ui| {
-            let top = ui.cursor().min;
             let width = ui.available_width();
-            let art = Rect::from_min_size(top, vec2(width, (width * 0.42).clamp(300.0, 560.0)));
-            if let Some(backdrop) = self.title.backdrop() {
-                cover_image_from_top(ui, cx, art, Some(&backdrop), "");
-                let clear = Color32::TRANSPARENT;
-                let (dark, dim) = (theme::bg().gamma_multiply(0.92), theme::bg().gamma_multiply(0.3));
-                gradient(ui, art, [dark, dim, dark, dim]);
-                let low = art.with_min_y(art.max.y - art.height() * 0.75);
-                gradient(ui, low, [clear, clear, theme::bg(), theme::bg()]);
-            }
-            ui.add_space(if self.title.backdrop().is_some() { art.height() * 0.32 } else { 70.0 });
+            let down = title_banner(ui, cx, self.title.backdrop().as_ref(), 330.0);
+            ui.add_space(down);
             ui.horizontal_top(|ui| {
                 ui.add_space(PAGE_MARGIN);
                 if width > 760.0 {
@@ -332,14 +453,9 @@ impl TitlePage {
     fn facts(&mut self, ui: &mut Ui, cx: &mut Cx, seerr: &Arc<Seerr>) {
         let title = self.title.clone();
         ui.label(egui::RichText::new(title.name()).font(font(34.0, Weight::Bold)));
-        let mut facts = vec![kind_and_year(&title)];
-        facts.extend(title.runtime.filter(|m| *m > 0).map(|m| format!("{m} min")));
-        // From The Movie Database, so not next to another score out of 10.
-        let imdb = self.scores.value.as_ref().and_then(|s| s.imdb);
-        facts.extend(title.vote_average.filter(|v| *v > 0.0 && imdb.is_none()).map(|v| format!("★ {v:.1}")));
-        facts.extend(title.genres.iter().take(3).map(|g| g.name.clone()));
-        ui.label(egui::RichText::new(facts.join("  ·  ")).font(font(14.0, Weight::Medium)).color(theme::MUTED));
-        self.score_line(ui);
+        let facts = title_facts(&title, self.scores.value.as_ref());
+        ui.label(egui::RichText::new(facts).font(font(14.0, Weight::Medium)).color(theme::MUTED));
+        score_line(ui, &title, self.scores.value.as_ref(), self.full.error.is_some());
         ui.add_space(4.0);
 
         ui.horizontal(|ui| {
@@ -369,20 +485,6 @@ impl TitlePage {
             section_title(ui, "Seasons");
             self.season_list(ui);
         }
-    }
-
-    /// Always takes up a line, so that the buttons below don't move when the scores arrive.
-    fn score_line(&self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.set_min_height(28.0);
-            let note = match &self.scores.value {
-                Some(s) if *s != Scores::default() => return score_pills(ui, s, self.title.imdb_id()),
-                Some(_) => "No IMDb or Rotten Tomatoes score found",
-                None if self.full.error.is_some() => "",
-                None => "Looking up scores…",
-            };
-            ui.label(egui::RichText::new(note).font(font(13.0, Weight::Regular)).color(theme::MUTED));
-        });
     }
 
     /// What to request in. An empty one, without a profile, when the choices aren't known.

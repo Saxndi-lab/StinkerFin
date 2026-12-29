@@ -4,6 +4,19 @@ What changed for people who use the app, newest version first. The section of a 
 the text of its release page. Headings, where there is something to say: Added, Changed, Fixed,
 Removed, and Known limits. The release pages of versions before 0.5.0 were added afterwards.
 
+## 0.5.4 (2026-12-29)
+
+### Added
+- Right-click a title in "Next up" and choose "Remove from Next up". The show comes back once you watch on, and Settings > Browsing has a button that brings all of them back. Jellyfin has no such function of its own, so this applies to the app on this PC, not to your other devices.
+- The suggestions at the top of the home page change by themselves, every 10 seconds with a slow blend. They wait while the mouse is on the text or the buttons. "Customize" has a switch for it.
+- "See all" next to Trending, Popular movies and Popular shows on the Requests page opens a grid that goes on as you scroll.
+- "Popular anime" under "Discover", with shows and movies.
+- Rest the mouse on a title to request for 2 seconds to see what it is about, with its scores from IMDb and Rotten Tomatoes. A click still opens its page.
+
+### Changed
+- The pages of movies and shows have a larger banner with the whole picture, like the home page. So do the pages of titles to request.
+- "Discover" comes first on the Requests page, before "Your requests".
+
 ## 0.5.3 (2026-12-29)
 
 ### Added

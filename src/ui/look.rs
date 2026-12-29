@@ -79,6 +79,14 @@ fn layout(ui: &mut Ui, look: &mut Look, rows: &[(String, String)]) {
         let options =
             [(Banner::Suggestion, "Suggestion"), (Banner::Continue, "Continue watching"), (Banner::Off, "Nothing")];
         tiles(ui, 66.0, &options, look.banner, |ui, rect, option| draw_banner(ui, rect, *option), |b| look.banner = b);
+        if look.banner == Banner::Suggestion {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Go on to the next one by itself").font(font(13.5, Weight::Regular)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    switch(ui, &mut look.banner_turns, "Go on to the next one by itself");
+                });
+            });
+        }
     });
     group(ui, "Poster size", |ui| {
         let options = [(CardSize::Small, "Small"), (CardSize::Medium, "Medium"), (CardSize::Large, "Large")];

@@ -26,7 +26,8 @@ use crate::ui::downloads::Downloads;
 use crate::ui::login::{Entry, Login};
 use crate::ui::offline::OnThisPc;
 use crate::ui::person::Person;
-use crate::ui::requests::{Requests, TitlePage};
+use crate::ui::glance::{self, Glance};
+use crate::ui::requests::{Requests, ShelfPage, TitlePage};
 use crate::ui::syncplay::Groups;
 use crate::ui::theme::{self, Weight, font, icon_font};
 use crate::ui::widgets::{icon_button, icon_text, logo};
@@ -44,6 +45,7 @@ enum Page {
     Person(Box<Person>),
     Requests(Box<Requests>),
     Title(Box<TitlePage>),
+    Shelf(Box<ShelfPage>),
     Downloads(Box<Downloads>),
     OnThisPc(Box<OnThisPc>),
     Devices(Box<Devices>),
@@ -88,6 +90,7 @@ pub struct App {
     /// The colour that the title bar has now, if not the usual one.
     title_bar: Option<u32>,
     toast: Option<(String, f64)>,
+    glance: Glance,
     game_hdr: Load<GameHdr>,
     first_frame: bool,
 }
@@ -210,7 +213,7 @@ impl SignedIn {
                 Page::Detail(p) => p.refresh(ctx, &self.offline),
                 Page::Person(p) => p.refresh(ctx, &self.client),
                 Page::Search(p) => p.refresh(ctx, &self.client),
-                Page::Home | Page::Settings | Page::Requests(_) | Page::Title(_) => {}
+                Page::Home | Page::Settings | Page::Requests(_) | Page::Title(_) | Page::Shelf(_) => {}
                 Page::Downloads(_) | Page::OnThisPc(_) | Page::Devices(_) | Page::Groups(_) => {}
             }
         }
@@ -245,6 +248,7 @@ impl App {
             window: native_window(cc),
             title_bar: None,
             toast: None,
+            glance: Glance::default(),
             game_hdr: Load::default(),
             first_frame: true,
         };
@@ -386,6 +390,12 @@ impl App {
                 let c = main.client.clone();
                 main.changes.push(Load::start(ctx, move || c.set_played(&id, on)));
             }
+            Action::NotNext(item) => {
+                self.config.settings.remove_from_next(&main.client.user_id, &item.id);
+                self.config.save();
+                let name = item.series_name.as_deref().unwrap_or(&item.name);
+                self.show_toast(ctx, format!("{name} is no longer in Next up"));
+            }
             Action::DownloadShow(id, unwatched) => {
                 let offline = main.offline.clone();
                 main.changes.push(Load::start(ctx, move || offline.add_show(&id, unwatched)));
@@ -421,11 +431,13 @@ impl App {
                 Err(e) => self.show_toast(ctx, e),
             },
             Action::OpenTitle(title) => main.push(Page::Title(Box::new(TitlePage::new(*title)))),
+            Action::OpenShelf(shelf) => main.push(Page::Shelf(Box::new(ShelfPage::new(shelf)))),
             Action::Requested => {
                 main.home.reload_missing();
                 for (_, page) in &mut main.stack {
                     match page {
                         Page::Requests(p) => p.reload(),
+                        Page::Shelf(p) => p.reload(),
                         Page::Search(p) => p.forget_missing(),
                         _ => {}
                     }
@@ -525,6 +537,7 @@ impl App {
             discord: self.discord.status(),
             seerr: &self.seerr,
             updates: &self.updates,
+            glance: &mut self.glance,
             actions: vec![],
         };
         if update {
@@ -537,7 +550,7 @@ impl App {
             let area = ui.max_rect();
             self.couch.set_content(area);
             let Some((id, page)) = main.stack.last_mut() else { return };
-            let has_back = matches!(page, Page::Detail(_) | Page::Person(_) | Page::Title(_)) || deep;
+            let has_back = matches!(page, Page::Detail(_) | Page::Person(_) | Page::Title(_) | Page::Shelf(_)) || deep;
             ui.push_id(*id, |ui| match page {
                 Page::Home => main.home.ui(ui, &mut cx),
                 Page::Search(p) => p.ui(ui, &mut cx),
@@ -546,6 +559,7 @@ impl App {
                 Page::Person(p) => p.ui(ui, &mut cx),
                 Page::Requests(p) => p.ui(ui, &mut cx),
                 Page::Title(p) => p.ui(ui, &mut cx),
+                Page::Shelf(p) => p.ui(ui, &mut cx),
                 Page::Downloads(p) => p.ui(ui, &mut cx),
                 Page::OnThisPc(p) => p.ui(ui, &mut cx),
                 Page::Devices(p) => p.ui(ui, &mut cx, self.cast.as_ref()),
@@ -561,6 +575,7 @@ impl App {
                 });
             }
         });
+        glance::show(&ctx, &mut cx);
         let actions = cx.actions;
         if go_back {
             main.back();
@@ -738,7 +753,7 @@ fn sidebar(
             if nav(ui, icon::HEART, "Favorites", library == Some(None), compact) {
                 go = Some(Page::Library(Box::new(Library::favorites())));
             }
-            if has_seerr && nav(ui, icon::PLUS_CIRCLE, "Requests", matches!(current, Page::Requests(_)), compact) {
+            if has_seerr && nav(ui, icon::PLUS_CIRCLE, "Requests", matches!(current, Page::Requests(_) | Page::Shelf(_)), compact) {
                 go = Some(Page::Requests(Box::default()));
             }
             let on = matches!(current, Page::Downloads(_));

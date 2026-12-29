@@ -30,6 +30,17 @@ pub fn ui(ui: &mut Ui, cx: &mut Cx, user: &str, server: &str, others: &[(String,
                         theme::set_scroll_speed(ui.ctx(), cx.settings.scroll_speed);
                     }
                 });
+                let removed = cx.settings.count_not_next(&cx.client.user_id);
+                let detail = match removed {
+                    0 => "Right-click a title in Next up to remove it. It comes back once you watch on.".to_owned(),
+                    1 => "1 title is removed. It comes back once you watch on, or all at once here.".to_owned(),
+                    n => format!("{n} titles are removed. They come back once you watch on, or all at once here."),
+                };
+                setting(ui, "Next up", &detail, |ui| {
+                    if ui.add_enabled(removed > 0, egui::Button::new("Show all again")).clicked() {
+                        cx.settings.restore_next(&cx.client.user_id);
+                    }
+                });
             });
             section(ui, "Video", |ui| {
                 toggle(

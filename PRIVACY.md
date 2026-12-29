@@ -11,6 +11,7 @@ Effective December 29, 2026. It covers StinkerFin, the app for Windows that is p
 StinkerFin keeps its data in `%LOCALAPPDATA%\StinkerFin`:
 
 - The addresses and names of your Jellyfin servers, your user names, and an access token for each sign-in. Your password is sent to your server when you sign in and is never saved.
+- Which titles you removed from "Next up".
 - Your settings, including the address and key of Seerr, a GitHub token, and an OMDb key, if you entered any.
 - A random number that tells your server which device is signed in.
 - Copies of artwork, so that pages open faster.

@@ -108,6 +108,57 @@ pub fn cover_image(ui: &Ui, cx: &mut Cx, rect: Rect, image: Option<&ImageRef>, r
     cover_image_at(ui, cx, rect, image, radius, glyph, 0.5);
 }
 
+const BACKDROP: f32 = 16.0 / 9.0;
+
+/// Most of the page, with a glimpse of what is below, but no more than the picture has.
+pub fn banner_height(ui: &Ui) -> f32 {
+    (ui.available_height() * 0.78).min(ui.available_width() / BACKDROP).max(320.0)
+}
+
+/// Where the picture is on a banner: all of it, as high as the banner. It is on the
+/// right, because the text is on the left.
+pub fn banner_art(banner: Rect) -> Rect {
+    let size = vec2((banner.height() * BACKDROP).min(banner.width()), banner.height());
+    Align2::RIGHT_TOP.align_size_within_rect(size, banner)
+}
+
+/// Lets a banner's picture end in the page's colour, darker where the text is.
+pub fn banner_shade(ui: &Ui, banner: Rect) {
+    let art = banner_art(banner);
+    let clear = Color32::TRANSPARENT;
+    if art.min.x > banner.min.x + 0.5 {
+        gradient(ui, art.with_max_x(art.min.x + art.width() * 0.3), [theme::bg(), clear, theme::bg(), clear]);
+    }
+    let shade = theme::bg().gamma_multiply(0.92);
+    gradient(ui, banner.with_max_x(banner.center().x + banner.width() * 0.25), [shade, clear, shade, clear]);
+    let low = banner.with_min_y(banner.max.y - (banner.height() * 0.5).min(300.0));
+    gradient(ui, low, [clear, clear, theme::bg(), theme::bg()]);
+}
+
+/// The banner at the top of a title's own page. Returns how far down the text starts, so
+/// that a poster of this height ends with the banner.
+pub fn title_banner(ui: &Ui, cx: &mut Cx, image: Option<&ImageRef>, poster: f32) -> f32 {
+    let Some(image) = image else { return 70.0 };
+    let banner = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), banner_height(ui)));
+    cover_image_from_top(ui, cx, banner_art(banner), Some(image), "");
+    banner_shade(ui, banner);
+    // There is more text than on the home page, and it is wider.
+    let (shade, clear) = (theme::bg().gamma_multiply(0.7), Color32::TRANSPARENT);
+    gradient(ui, banner.with_max_x(banner.max.x.min(banner.min.x + 1200.0)), [clear, clear, shade, clear]);
+    (banner.height() - poster).max(banner.height() * 0.32)
+}
+
+/// A picture that is only partly there, over the one it replaces.
+pub fn fading_image(ui: &Ui, cx: &mut Cx, rect: Rect, image: &ImageRef, alpha: f32) {
+    let width = rect.width() * ui.ctx().pixels_per_point();
+    if let Some((tex, loaded)) = cx.images.get(ui.ctx(), cx.client, image, width) {
+        egui::Image::from_texture((tex.id(), rect.size()))
+            .uv(cover_uv(tex.resolution_vec2(), rect.size(), 0.0))
+            .tint(Color32::WHITE.gamma_multiply(alpha * loaded))
+            .paint_at(ui, rect);
+    }
+}
+
 /// `cover_image` that keeps the top of the image, where the faces are, and crops the bottom.
 pub fn cover_image_from_top(ui: &Ui, cx: &mut Cx, rect: Rect, image: Option<&ImageRef>, glyph: &str) {
     cover_image_at(ui, cx, rect, image, 0, glyph, 0.0);
@@ -178,6 +229,17 @@ pub fn fetch_picture(ui: &Ui, cx: &mut Cx, item: &Item, shape: CardShape, width:
 /// A clickable poster or still with its title. `width` excludes nothing: the
 /// card is exactly that wide.
 pub fn card(ui: &mut Ui, cx: &mut Cx, item: &Item, shape: CardShape, width: f32) {
+    card_in(ui, cx, item, shape, width, Place::Elsewhere);
+}
+
+/// Where a card is, for what its menu offers.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Place {
+    NextUp,
+    Elsewhere,
+}
+
+pub fn card_in(ui: &mut Ui, cx: &mut Cx, item: &Item, shape: CardShape, width: f32, place: Place) {
     let art_h = width / shape.aspect();
     let (rect, response) = ui.allocate_exact_size(vec2(width, art_h + CARD_TEXT), Sense::click());
     couch::start_here_otherwise(&response);
@@ -243,7 +305,12 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, item: &Item, shape: CardShape, width: f32)
     if couch::without_mouse(ui.ctx()) {
         menu = menu.anchor(pos2(art.min.x + 12.0, art.center().y));
     }
-    menu.show(|ui| item_menu(ui, cx, item));
+    menu.show(|ui| {
+        item_menu(ui, cx, item);
+        if place == Place::NextUp && menu_button(ui, icon::X_CIRCLE, "Remove from Next up").clicked() {
+            cx.actions.push(Action::NotNext(item.clone()));
+        }
+    });
 }
 
 fn menu_button(ui: &mut Ui, glyph: &str, label: &str) -> Response {
@@ -319,12 +386,26 @@ pub fn section_title(ui: &mut Ui, text: &str) {
 
 /// A titled, horizontally scrolling row that reaches the window's edge.
 pub fn row(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
+    any_row(ui, title, false, content);
+}
+
+/// A row whose title can be clicked for more. Returns whether it was.
+pub fn row_with_more(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) -> bool {
+    any_row(ui, title, true, content)
+}
+
+fn any_row(ui: &mut Ui, title: &str, has_more: bool, content: impl FnOnce(&mut Ui)) -> bool {
+    let mut more = false;
     ui.add_space(14.0);
     let id = ui.scope_id().with(("row", title));
     let mut scroll = 0.0;
     ui.horizontal(|ui| {
         ui.add_space(PAGE_MARGIN);
-        section_title(ui, title);
+        if has_more {
+            more = title_link(ui, title);
+        } else {
+            section_title(ui, title);
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(PAGE_MARGIN);
             let step = (ui.ctx().content_rect().width() * 0.6).max(300.0);
@@ -354,6 +435,26 @@ pub fn row(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
         });
     let bottom = area.inner_rect.min.y + area.content_size.y;
     couch::show_row(ui, area.inner_rect.with_min_y(top).with_max_y(bottom));
+    more
+}
+
+/// A row's title with "See all" next to it, both one button.
+fn title_link(ui: &mut Ui, title: &str) -> bool {
+    let name = ui.painter().layout_no_wrap(title.to_owned(), font(18.0, Weight::SemiBold), theme::TEXT);
+    let all = icon_text("", "See all", 13.0, Weight::Medium);
+    let all = ui.painter().layout_job(all);
+    let size = vec2(name.size().x + all.size().x + 32.0, name.size().y.max(28.0));
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("See all of {title}")));
+    let lit = response.hovered() || response.has_focus();
+    let color = if lit { theme::accent() } else { theme::MUTED };
+    let (name_w, middle) = (name.size().x, rect.center().y);
+    ui.painter().galley(pos2(rect.min.x, middle - name.size().y / 2.0), name, theme::TEXT);
+    let at = pos2(rect.min.x + name_w + 14.0, middle - all.size().y / 2.0 + 1.0);
+    let end = at.x + all.size().x + 4.0;
+    ui.painter().galley(at, all, color);
+    ui.painter().text(pos2(end, middle + 1.0), Align2::LEFT_CENTER, icon::CARET_RIGHT, icon_font(13.0, false), color);
+    response.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
 pub fn card_row(ui: &mut Ui, cx: &mut Cx, title: &str, items: &[Item], shape: Option<CardShape>) {

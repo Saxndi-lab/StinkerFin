@@ -7,8 +7,8 @@ use egui_phosphor::regular as icon;
 
 use super::theme::{self, Weight, font, icon_font};
 use super::widgets::{
-    CardShape, PAGE_MARGIN, card_row, cover_image, cover_image_from_top, error_notice, gradient, icon_toggle, pill, placeholder_icon,
-    primary_button, progress_bar, row, score_pills, text_block,
+    CardShape, PAGE_MARGIN, card_row, cover_image, error_notice, icon_toggle, pill, placeholder_icon,
+    primary_button, progress_bar, row, score_pills, text_block, title_banner,
 };
 use super::{Action, Cx};
 use crate::api::{
@@ -146,23 +146,14 @@ impl Detail {
 
     fn header(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let item = self.item.clone();
-        let top = ui.cursor().min;
         let full_w = ui.available_width();
-        let art = Rect::from_min_size(top, vec2(full_w, (full_w * 0.42).clamp(300.0, 560.0)));
-        if let Some(backdrop) = item.backdrop() {
-            cover_image_from_top(ui, cx, art, Some(&backdrop), "");
-            let clear = Color32::TRANSPARENT;
-            let shade = theme::bg().gamma_multiply(0.85);
-            gradient(ui, art, [shade, clear, shade, clear]);
-            gradient(ui, art.with_min_y(art.max.y - art.height() * 0.75), [clear, clear, theme::bg(), theme::bg()]);
-        }
-
         let shape = match CardShape::for_item(&item) {
             CardShape::Landscape => CardShape::Landscape,
             _ if item.kind == "Episode" => CardShape::Landscape,
             s => s,
         };
-        ui.add_space(if item.backdrop().is_some() { art.height() * 0.32 } else { 70.0 });
+        let down = title_banner(ui, cx, item.backdrop().as_ref(), 330.0);
+        ui.add_space(down);
         ui.horizontal_top(|ui| {
             ui.add_space(PAGE_MARGIN);
             if full_w > 760.0 {

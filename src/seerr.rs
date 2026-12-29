@@ -80,6 +80,7 @@ pub struct Title {
     first_air_date: Option<String>,
     pub overview: Option<String>,
     pub vote_average: Option<f64>,
+    popularity: f64,
     pub runtime: Option<i64>,
     pub genres: Vec<Genre>,
     poster_path: Option<String>,
@@ -406,6 +407,46 @@ fn qualities(services: &[(Service, Vec<Profile>)], rights: Rights, kind: Kind, r
 #[serde(default)]
 struct Page<T> {
     results: Vec<T>,
+    #[serde(rename = "totalPages")]
+    total_pages: u32,
+}
+
+/// The lists to discover something in, each of them with many pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shelf {
+    Trending,
+    Movies,
+    Shows,
+    Anime,
+}
+
+impl Shelf {
+    pub const ALL: [Self; 4] = [Self::Trending, Self::Movies, Self::Shows, Self::Anime];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Trending => "Trending",
+            Self::Movies => "Popular movies",
+            Self::Shows => "Popular shows",
+            Self::Anime => "Popular anime",
+        }
+    }
+
+    /// Where Seerr has it. Anime is what carries that keyword at The Movie Database.
+    fn paths(self) -> &'static [&'static str] {
+        match self {
+            Self::Trending => &["/discover/trending?"],
+            Self::Movies => &["/discover/movies?"],
+            Self::Shows => &["/discover/tv?"],
+            Self::Anime => &["/discover/tv?keywords=210024&", "/discover/movies?keywords=210024&"],
+        }
+    }
+}
+
+/// One page of a shelf, and whether there is another.
+pub struct Shelved {
+    pub titles: Vec<Title>,
+    pub more: bool,
 }
 
 impl Title {
@@ -563,12 +604,18 @@ impl Seerr {
         self.list(&format!("/search?query={}", percent_encode(term)))
     }
 
-    pub fn trending(&self) -> Result<Vec<Title>> {
-        self.list("/discover/trending")
-    }
-
-    pub fn popular(&self, kind: Kind) -> Result<Vec<Title>> {
-        self.list(if kind == Kind::Tv { "/discover/tv" } else { "/discover/movies" })
+    /// Pages count from 1.
+    pub fn shelf(&self, shelf: Shelf, page: u32) -> Result<Shelved> {
+        let mut all = Shelved { titles: vec![], more: false };
+        for path in shelf.paths() {
+            let found: Page<Title> = self.get(&format!("{path}page={page}"))?;
+            all.more |= page < found.total_pages;
+            all.titles.extend(found.results.into_iter().filter(|t| t.media_type != Kind::Other));
+        }
+        if shelf.paths().len() > 1 {
+            all.titles.sort_by(|a, b| b.popularity.total_cmp(&a.popularity));
+        }
+        Ok(all)
     }
 
     /// Titles that aren't in the library, going by what was watched: numbers at The Movie
@@ -582,7 +629,7 @@ impl Seerr {
         }
         let mut found = mix(lists, watched);
         if found.len() < 10 {
-            found = mix(vec![found, self.trending()?], watched);
+            found = mix(vec![found, self.shelf(Shelf::Trending, 1)?.titles], watched);
         }
         found.truncate(20);
         Ok(found)
