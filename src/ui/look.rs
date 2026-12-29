@@ -134,6 +134,10 @@ fn titles(ui: &mut Ui, look: &mut Look, has_seerr: bool) {
         for line in options.chunks(3) {
             tiles(ui, 58.0, line, look.rows_as, |ui, rect, option| draw_rows(ui, rect, *option), |s| look.rows_as = s);
         }
+        if look.rows_as == RowStyle::List {
+            number(ui, &mut look.rows_lines, "Rows", &[(1, "1"), (2, "2"), (3, "3"), (4, "4"), (5, "5"), (6, "6")]);
+            number(ui, &mut look.rows_columns, "Side by side", &COLUMNS);
+        }
     });
     group(ui, "In libraries and other lists", |ui| {
         let options = [
@@ -146,6 +150,9 @@ fn titles(ui: &mut Ui, look: &mut Look, has_seerr: bool) {
         for line in options.chunks(3) {
             tiles(ui, 58.0, line, look.lists_as, |ui, rect, option| draw_list(ui, rect, *option), |s| look.lists_as = s);
         }
+        if look.lists_as == ListStyle::List {
+            number(ui, &mut look.lists_columns, "Side by side", &COLUMNS);
+        }
     });
     group(ui, "Poster size", |ui| {
         let options = [(CardSize::Small, "Small"), (CardSize::Medium, "Medium"), (CardSize::Large, "Large")];
@@ -155,6 +162,23 @@ fn titles(ui: &mut Ui, look: &mut Look, has_seerr: bool) {
     if has_seerr {
         group(ui, "Titles to request", |ui| option(ui, &mut look.glances, "Show a preview when the mouse rests on one"));
     }
+}
+
+/// 0 goes by the width of the window.
+const COLUMNS: [(usize, &str); 5] = [(0, "Auto"), (1, "1"), (2, "2"), (3, "3"), (4, "4")];
+
+fn number(ui: &mut Ui, value: &mut usize, text: &str, options: &[(usize, &str)]) {
+    ui.push_id(text, |ui| {
+        ui.horizontal(|ui| {
+            ui.set_min_height(38.0);
+            ui.label(egui::RichText::new(text).font(font(13.5, Weight::Regular)));
+            // Its own tabs start at the left, so the space before them comes first.
+            let name = |name: &str| ui.painter().layout_no_wrap(name.to_owned(), font(14.0, Weight::Medium), theme::TEXT).size().x;
+            let width: f32 = options.iter().map(|o| name(o.1) + 36.0).sum();
+            ui.add_space((ui.available_width() - width - 14.0).max(0.0));
+            segments(ui, value, options, 28.0);
+        });
+    });
 }
 
 fn option(ui: &mut Ui, on: &mut bool, text: &str) {

@@ -4,9 +4,10 @@
 //! Jellyfin client, every call blocks and belongs on a worker thread.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Deserialize;
@@ -26,10 +27,7 @@ fn get(url: &str, timeout: u64) -> Result<Vec<u8>, String> {
     let agent = make_agent(Duration::from_secs(timeout));
     let version = concat!("StinkerFin/", env!("CARGO_PKG_VERSION"));
     // The address may hold an API key, so it stays out of the message.
-    let response = agent.get(url).header("User-Agent", version).call().map_err(|e| match e {
-        ureq::Error::StatusCode(401) => "rejected".to_owned(),
-        _ => "unreachable".to_owned(),
-    })?;
+    let response = agent.get(url).header("User-Agent", version).call().map_err(|_| "unreachable".to_owned())?;
     let mut out = vec![];
     let mut body = response.into_body().into_reader().take(64 * 1024 * 1024);
     body.read_to_end(&mut out).map_err(|_| "unreachable".to_owned())?;
@@ -59,11 +57,7 @@ pub fn scores(imdb_id: &str, omdb_key: &str) -> Scores {
         return found;
     }
     if !omdb_key.is_empty() {
-        match get(&format!("{OMDB}?apikey={}&i={imdb_id}", percent_encode(omdb_key)), 15) {
-            Ok(body) => found = parse_omdb(&body),
-            Err(e) if e == "rejected" => found.problem = Some("OMDb didn't accept the key in Settings."),
-            Err(_) => {}
-        }
+        found = omdb(imdb_id, omdb_key);
     }
     if found.imdb.is_none() {
         found.imdb = imdb_file().and_then(|f| imdb_score(std::fs::File::open(f).ok()?, imdb_id));
@@ -87,6 +81,66 @@ pub fn complete_scores(found: &mut Scores, imdb_id: &str, omdb_key: &str) {
 
 fn is_imdb_title(id: &str) -> bool {
     id.strip_prefix("tt").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The day of the answer, IMDb's score and that of Rotten Tomatoes.
+type Answered = (u64, Option<f64>, Option<u8>);
+
+/// What OMDb answered before. A free key is good for 1,000 questions a day, and a long list
+/// of titles would use that up.
+#[derive(Default)]
+struct Omdb {
+    known: Option<HashMap<String, Answered>>,
+    /// The key that was turned down last, when, and why.
+    refused: Option<(String, Instant, &'static str)>,
+}
+
+const OMDB_DAYS: u64 = 14;
+
+fn omdb(imdb_id: &str, key: &str) -> Scores {
+    static OMDB_STATE: LazyLock<Mutex<Omdb>> = LazyLock::new(Mutex::default);
+    let state = || OMDB_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let path = data_dir().join("omdb-scores.json");
+    let today = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |t| t.as_secs() / 86400);
+    {
+        let mut state = state();
+        let load = || std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let known = state.known.get_or_insert_with(load);
+        if let Some((day, imdb, tomatoes)) = known.get(imdb_id)
+            && day + OMDB_DAYS > today
+        {
+            return Scores { imdb: *imdb, rotten_tomatoes: *tomatoes, ..Default::default() };
+        }
+        if let Some((_, _, why)) = state.refused.as_ref().filter(|(k, at, _)| k == key && at.elapsed() < RETRY_AFTER) {
+            return Scores { problem: Some(why), ..Default::default() };
+        }
+    }
+    let url = format!("{OMDB}?apikey={}&i={imdb_id}", percent_encode(key));
+    let request = make_agent(Duration::from_secs(15)).get(&url).header("User-Agent", concat!("StinkerFin/", env!("CARGO_PKG_VERSION")));
+    // The answer says why, also when it is an error.
+    let Ok(mut answer) = request.config().http_status_as_error(false).build().call() else { return Scores::default() };
+    let status = answer.status().as_u16();
+    let Ok(body) = answer.body_mut().read_to_vec() else { return Scores::default() };
+    let mut state = state();
+    match status {
+        200 => {
+            let found = parse_omdb(&body);
+            let known = state.known.get_or_insert_default();
+            known.retain(|_, (day, ..)| *day + OMDB_DAYS > today);
+            known.insert(imdb_id.to_owned(), (today, found.imdb, found.rotten_tomatoes));
+            if let Ok(json) = serde_json::to_vec(known) {
+                let _ = std::fs::write(&path, json);
+            }
+            found
+        }
+        401 => {
+            let limit = String::from_utf8_lossy(&body).contains("limit");
+            let why = if limit { "OMDb answers no more questions today." } else { "OMDb didn't accept the key in Settings." };
+            state.refused = Some((key.to_owned(), Instant::now(), why));
+            Scores { problem: Some(why), ..Default::default() }
+        }
+        _ => Scores::default(),
+    }
 }
 
 fn parse_omdb(body: &[u8]) -> Scores {

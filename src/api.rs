@@ -22,6 +22,8 @@ pub const TICKS_PER_SECOND: f64 = 10_000_000.0;
 pub const POSTER: &str = "tmdb-poster";
 pub const WIDE: &str = "tmdb-wide";
 pub const FACE: &str = "tmdb-face";
+/// A picture anywhere. Its tag is the address.
+pub const ANYWHERE: &str = "anywhere";
 const ITEM_FIELDS: &str = "PrimaryImageAspectRatio,Overview,Genres,ChildCount";
 
 /// Saves the server from counting everything that matches, for lists where nobody asks.
@@ -271,6 +273,64 @@ pub struct Item {
 #[serde(rename_all = "PascalCase", default)]
 pub struct MediaUrl {
     pub url: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct FileFacts {
+    pub provider_ids: HashMap<String, Option<String>>,
+    pub critic_rating: Option<f64>,
+    pub media_streams: Vec<MediaStream>,
+}
+
+/// A picture that one of the server's metadata services has for a title.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct Picture {
+    #[serde(rename = "Type")]
+    pub kind: String,
+    pub url: Option<String>,
+    /// Smaller, to look at.
+    pub thumbnail_url: Option<String>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub language: Option<String>,
+    pub provider_name: Option<String>,
+    pub community_rating: Option<f64>,
+}
+
+impl Picture {
+    pub fn preview(&self) -> Option<ImageRef> {
+        let small = self.thumbnail_url.as_deref().filter(|u| !u.is_empty());
+        let address = small.or(self.url.as_deref())?;
+        let ok = address.starts_with("https://") || address.starts_with("http://");
+        // Jellyfin rarely says where the smaller ones are, and the originals have several MB.
+        let width = if self.kind == "Backdrop" { "w780" } else { "w500" };
+        let address = address
+            .replace("//image.tmdb.org/t/p/original/", &format!("//image.tmdb.org/t/p/{width}/"))
+            .replace("//assets.fanart.tv/fanart/", "//assets.fanart.tv/preview/");
+        ok.then_some(ImageRef { item: String::new(), kind: ANYWHERE, tag: address })
+    }
+}
+
+/// A picture that a title has on the server. There can be several banners, and the first is used.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct OwnPicture {
+    #[serde(rename = "ImageType")]
+    pub kind: String,
+    #[serde(rename = "ImageIndex")]
+    index: Option<i64>,
+    #[serde(rename = "ImageTag")]
+    tag: Option<String>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+}
+
+impl OwnPicture {
+    pub fn index(&self) -> i64 {
+        self.index.unwrap_or(0)
+    }
 }
 
 /// An image the server can render at any size.
@@ -968,6 +1028,77 @@ impl Client {
         self.get(&format!("/Items/{id}"), &[("userId", &self.user_id)])
     }
 
+    /// What a list shows about the file of a title, and what its scores are found by.
+    pub fn file_facts(&self, id: &str) -> Result<FileFacts> {
+        let query = [("userId", self.user_id.as_str()), ("ids", id), ("fields", "ProviderIds,MediaStreams")];
+        self.first_facts(&query)
+    }
+
+    pub fn newest_episode_streams(&self, series: &str) -> Result<Vec<MediaStream>> {
+        let query = [
+            ("userId", self.user_id.as_str()),
+            ("parentId", series),
+            ("recursive", "true"),
+            ("includeItemTypes", "Episode"),
+            ("isMissing", "false"),
+            ("sortBy", "DateCreated"),
+            ("sortOrder", "Descending"),
+            ("limit", "1"),
+            ("fields", "MediaStreams"),
+        ];
+        Ok(self.first_facts(&query)?.media_streams)
+    }
+
+    fn first_facts(&self, query: &[(&str, &str)]) -> Result<FileFacts> {
+        #[derive(Default, Deserialize)]
+        #[serde(rename_all = "PascalCase", default)]
+        struct List {
+            items: Vec<FileFacts>,
+        }
+        let list: List = self.get("/Items", query)?;
+        Ok(list.items.into_iter().next().unwrap_or_default())
+    }
+
+    /// All pictures that the metadata services have for a title, of every kind.
+    pub fn pictures(&self, id: &str) -> Result<Vec<Picture>> {
+        #[derive(Default, Deserialize)]
+        #[serde(rename_all = "PascalCase", default)]
+        struct Found {
+            images: Option<Vec<Picture>>,
+        }
+        let found: Found = self.get(&format!("/Items/{id}/RemoteImages"), &[("includeAllLanguages", "true")])?;
+        Ok(found.images.unwrap_or_default())
+    }
+
+    pub fn own_pictures(&self, id: &str) -> Result<Vec<OwnPicture>> {
+        self.get(&format!("/Items/{id}/Images"), &[])
+    }
+
+    pub fn own_picture(&self, id: &str, picture: &OwnPicture) -> ImageRef {
+        let path = format!("/Items/{id}/Images/{}/{}", picture.kind, picture.index());
+        let tag = picture.tag.as_deref().unwrap_or_default();
+        ImageRef { item: String::new(), kind: ANYWHERE, tag: self.url(&path, &[("maxWidth", "780"), ("quality", "90"), ("tag", tag)]) }
+    }
+
+    /// Has the server fetch this picture and use it for the title.
+    pub fn use_picture(&self, id: &str, kind: &str, address: &str) -> Result<()> {
+        self.post(&format!("/Items/{id}/RemoteImages/Download"), &[("type", kind), ("imageUrl", address)], &json!({}))?;
+        // Banners are added to those there are, as the last one.
+        let last = self.own_pictures(id)?.iter().filter(|p| p.kind == kind).map(OwnPicture::index).max().unwrap_or(0);
+        if kind == "Backdrop" && last > 0 { self.use_own_picture(id, kind, last) } else { Ok(()) }
+    }
+
+    /// Swaps this picture with the first one, which is the one in use.
+    pub fn use_own_picture(&self, id: &str, kind: &str, index: i64) -> Result<()> {
+        self.post(&format!("/Items/{id}/Images/{kind}/{index}/Index"), &[("newIndex", "0")], &json!({})).map(|_| ())
+    }
+
+    /// Only administrators may change what is on the server.
+    pub fn is_admin(&self) -> Result<bool> {
+        let me: Value = self.get("/Users/Me", &[])?;
+        Ok(me["Policy"]["IsAdministrator"].as_bool().unwrap_or(false))
+    }
+
     pub fn local_trailers(&self, id: &str) -> Result<Vec<Item>> {
         self.get(&format!("/Items/{id}/LocalTrailers"), &[("userId", &self.user_id)])
     }
@@ -1053,6 +1184,9 @@ impl Client {
     }
 
     pub fn image_url(&self, img: &ImageRef, width: u32) -> String {
+        if img.kind == ANYWHERE {
+            return img.tag.clone();
+        }
         if matches!(img.kind, POSTER | WIDE | FACE) {
             let sizes: &[u32] = match img.kind {
                 POSTER => &[185, 342, 500, 780],

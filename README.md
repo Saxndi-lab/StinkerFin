@@ -11,7 +11,7 @@ A fast, native [Jellyfin](https://jellyfin.org) client for Windows 11, written i
 - **Couch mode** for a TV and a gamepad. See [Couch mode](#couch-mode).
 - **Downloads for offline use**, with progress that goes back to the server later.
 - **Light on resources.** The interface is drawn by the graphics card, only redraws when something changes, and lays out only what is on screen.
-- Continue watching, next up, resume, favorites, search, filters, seasons and episodes, collections, music albums, seek previews, chapters, audio and subtitle choice before playing, skip intro and credits, automatic next episode, Discord status, requests through Seerr with a page that shows how far downloads are, casting to other devices, SyncPlay, a home page you can arrange and color, actor pages, IMDb and Rotten Tomatoes scores, Quick Connect, and server discovery.
+- Continue watching, next up, resume, favorites, search, filters, seasons and episodes, collections, music albums, seek previews, chapters, audio and subtitle choice before playing, skip intro and credits, automatic next episode, Discord status, requests through Seerr with a page that shows how far downloads are, casting to other devices, SyncPlay, a home page you can arrange and color, actor pages, IMDb and Rotten Tomatoes scores, a page to pick other artwork for a title, Quick Connect, and server discovery.
 
 Not supported yet: live TV, photos, and books.
 
@@ -129,8 +129,8 @@ Only the title, episode and time are shared. Posters are left out, because showi
 
 ## Scores and biographies
 
-- **IMDb** scores come from the [file IMDb publishes for personal use](https://datasets.imdbws.com/), about 8 MB. The app downloads it when you first open a title and renews it weekly, so IMDb doesn't learn what you look at.
-- **Rotten Tomatoes** scores come from your server when it has them. For the rest, get a free key at <https://www.omdbapi.com/apikey.aspx> and paste it into Settings > Scores. OMDb is then asked about each title you open.
+- **IMDb** scores come from the [file IMDb publishes for personal use](https://datasets.imdbws.com/), about 8 MB. The app downloads it when you first open a title or a list and renews it weekly, so IMDb doesn't learn what you look at.
+- **Rotten Tomatoes** scores come from your server when it has them. For the rest, get a free key at <https://www.omdbapi.com/apikey.aspx> and paste it into Settings > Scores. OMDb is then asked about each title you open or see in a list, and its answers are kept for two weeks.
 - **Biographies** come from your server. If it has none, the app asks Wikipedia for the person's name.
 
 Scores need the title to have an IMDb number on your server.

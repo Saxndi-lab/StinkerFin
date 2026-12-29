@@ -96,6 +96,17 @@ fn columns(room: f32, wide: f32, gap: f32, least: usize) -> (usize, f32) {
     (count, (room - gap * (count - 1) as f32) / count as f32)
 }
 
+const LIST_GAP: f32 = 24.0;
+
+/// The same for a list, which has as many as the user `asked` for while there is room to read.
+fn side_by_side(room: f32, wide: f32, asked: usize) -> (usize, f32) {
+    if asked == 0 {
+        return columns(room, wide, LIST_GAP, 1);
+    }
+    let count = asked.min(columns(room, 270.0, LIST_GAP, 1).0);
+    (count, (room - LIST_GAP * (count - 1) as f32) / count as f32)
+}
+
 // ------------------------------------------------------------- rows on a page
 
 /// Titles under a heading, as the user likes the rows. With `has_page`, the heading leads
@@ -126,9 +137,9 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, heading: &str, has_page: bool, shape: C
             (18.0, count, Form::new(shape, width), 2)
         }
         RowStyle::List => {
-            let (count, width) = columns(room, 620.0, 24.0, 1);
+            let (count, width) = side_by_side(room, 620.0, cx.settings.look.rows_columns);
             let form = Form { text: Text::Beside(width), ..Form::new(shape, list_picture(shape, size)) };
-            (24.0, count, form, 3)
+            (LIST_GAP, count, form, cx.settings.look.rows_lines.clamp(1, 20))
         }
     };
 
@@ -199,9 +210,9 @@ pub fn show<'a>(
             (8.0, columns, Form { text: Text::Nowhere, ..Form::new(shape, width) })
         }
         ListStyle::List => {
-            let (columns, width) = columns(room, 900.0, 24.0, 1);
+            let (columns, width) = side_by_side(room, 900.0, cx.settings.look.lists_columns);
             let form = Form { text: Text::Beside(width), ..Form::new(shape, list_picture(shape, size)) };
-            (24.0, columns, form)
+            (LIST_GAP, columns, form)
         }
     };
     let card = form.size();

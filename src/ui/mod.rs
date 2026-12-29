@@ -1,8 +1,10 @@
+pub mod artwork;
 pub mod browse;
 pub mod cast;
 pub mod detail;
 pub mod downloads;
 pub mod filters;
+pub mod facts;
 pub mod glance;
 pub mod layouts;
 pub mod login;
@@ -36,6 +38,10 @@ pub enum Action {
     Open(Item),
     /// `None` resumes where the user stopped.
     Play(Item, Option<f64>, TrackChoice),
+    /// Opens the page with the pictures there are for a title.
+    Artwork(Box<Item>),
+    /// A title has a new picture of this kind.
+    NewArtwork(&'static str),
     /// Finds the trailer of something in the library, and shows it.
     Trailer(Box<Item>),
     Favorite(String, bool),
@@ -86,5 +92,6 @@ pub struct Cx<'a> {
     pub seerr: &'a Load<Arc<Seerr>>,
     pub updates: &'a Updater,
     pub glance: &'a mut glance::Glance,
+    pub facts: &'a mut facts::Facts,
     pub actions: Vec<Action>,
 }

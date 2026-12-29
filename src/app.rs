@@ -19,6 +19,7 @@ use crate::rtx::{self, GameHdr};
 use crate::seerr::Seerr;
 use crate::syncplay::{Do, SyncPlay};
 use crate::tasks::{self, Load};
+use crate::ui::artwork::Artwork;
 use crate::ui::browse::{Home, Library, Search};
 use crate::ui::cast::{Ask, Bar, Devices};
 use crate::ui::detail::Detail;
@@ -26,6 +27,7 @@ use crate::ui::downloads::Downloads;
 use crate::ui::login::{Entry, Login};
 use crate::ui::offline::OnThisPc;
 use crate::ui::person::Person;
+use crate::ui::facts::Facts;
 use crate::ui::glance::{self, Glance};
 use crate::ui::requests::{Requests, ShelfPage, TitlePage};
 use crate::ui::syncplay::Groups;
@@ -43,6 +45,7 @@ enum Page {
     Home,
     Search(Box<Search>),
     Library(Box<Library>),
+    Artwork(Box<Artwork>),
     Detail(Box<Detail>),
     Person(Box<Person>),
     Requests(Box<Requests>),
@@ -96,6 +99,7 @@ pub struct App {
     title_bar: Option<u32>,
     toast: Option<(String, f64)>,
     glance: Glance,
+    facts: Facts,
     /// The look was changed, which isn't in the settings file yet.
     game_hdr: Load<GameHdr>,
     first_frame: bool,
@@ -220,7 +224,7 @@ impl SignedIn {
                 Page::Detail(p) => p.refresh(ctx, &self.offline),
                 Page::Person(p) => p.refresh(ctx, &self.client),
                 Page::Search(p) => p.refresh(ctx, &self.client),
-                Page::Home | Page::Settings | Page::Requests(_) | Page::Title(_) | Page::Shelf(_) => {}
+                Page::Home | Page::Settings | Page::Artwork(_) | Page::Requests(_) | Page::Title(_) | Page::Shelf(_) => {}
                 Page::Downloads(_) | Page::OnThisPc(_) | Page::Devices(_) | Page::Groups(_) => {}
             }
         }
@@ -257,6 +261,7 @@ impl App {
             title_bar: None,
             toast: None,
             glance: Glance::default(),
+            facts: Facts::default(),
             game_hdr: Load::default(),
             first_frame: true,
         };
@@ -390,6 +395,11 @@ impl App {
                 main.push(page);
             }
             Action::Play(item, start, choice) => self.play(ctx, item, start, choice),
+            Action::Artwork(item) => main.push(Page::Artwork(Box::new(Artwork::new(*item)))),
+            Action::NewArtwork(kind) => {
+                main.refresh(ctx);
+                self.show_toast(ctx, format!("{kind} changed"));
+            }
             Action::Trailer(item) => {
                 let (client, seerr) = (main.client.clone(), self.seerr.value.clone());
                 main.trailer = Load::start(ctx, move || trailer::find(&client, seerr.as_ref(), &item));
@@ -553,6 +563,7 @@ impl App {
             seerr: &self.seerr,
             updates: &self.updates,
             glance: &mut self.glance,
+            facts: &mut self.facts,
             actions: vec![],
         };
         if update {
@@ -569,13 +580,14 @@ impl App {
             let area = ui.max_rect();
             self.couch.set_content(area);
             let Some((id, page)) = main.stack.last_mut() else { return };
-            let has_back = matches!(page, Page::Detail(_) | Page::Person(_) | Page::Title(_) | Page::Shelf(_)) || deep;
+            let has_back = matches!(page, Page::Detail(_) | Page::Person(_) | Page::Artwork(_) | Page::Title(_) | Page::Shelf(_)) || deep;
             ui.push_id(*id, |ui| match page {
                 Page::Home => main.home.ui(ui, &mut cx),
                 Page::Search(p) => p.ui(ui, &mut cx),
                 Page::Library(p) => p.ui(ui, &mut cx),
                 Page::Detail(p) => p.ui(ui, &mut cx),
                 Page::Person(p) => p.ui(ui, &mut cx),
+                Page::Artwork(p) => p.ui(ui, &mut cx),
                 Page::Requests(p) => p.ui(ui, &mut cx),
                 Page::Title(p) => p.ui(ui, &mut cx),
                 Page::Shelf(p) => p.ui(ui, &mut cx),

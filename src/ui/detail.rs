@@ -7,7 +7,7 @@ use egui_phosphor::regular as icon;
 
 use super::theme::{self, Weight, font, icon_font};
 use super::widgets::{
-    CardShape, PAGE_MARGIN, card_row, cover_image, error_notice, icon_toggle, item_facts, pill, placeholder_icon,
+    CardShape, PAGE_MARGIN, banner_height, card_row, cover_image, error_notice, icon_toggle, item_facts, picture_menu, pill, placeholder_icon,
     person_card, primary_button, progress_bar, row, score_pills, second_button, text_block, title_banner,
 };
 use super::{Action, Cx};
@@ -152,13 +152,18 @@ impl Detail {
             _ if item.kind == "Episode" => CardShape::Landscape,
             s => s,
         };
+        // What is on it comes later, and so above it.
+        let banner = Rect::from_min_size(ui.cursor().min, vec2(full_w, banner_height(ui)));
+        let banner = ui.interact(banner, ui.scope_id().with("banner"), Sense::CLICK);
+        picture_menu(&banner, cx, &item);
         let down = title_banner(ui, cx, item.backdrop().as_ref(), 330.0);
         ui.add_space(down);
         ui.horizontal_top(|ui| {
             ui.add_space(PAGE_MARGIN);
             if full_w > 760.0 {
                 let w = if shape == CardShape::Landscape { 320.0 } else { 220.0 };
-                let (r, _) = ui.allocate_exact_size(vec2(w, w / shape.aspect()), Sense::hover());
+                let (r, poster) = ui.allocate_exact_size(vec2(w, w / shape.aspect()), Sense::CLICK);
+                picture_menu(&poster, cx, &item);
                 let image = if shape == CardShape::Landscape { item.landscape() } else { item.poster() };
                 cover_image(ui, cx, r, image.as_ref(), 12, placeholder_icon(&item));
                 ui.add_space(18.0);
@@ -255,10 +260,18 @@ impl Detail {
         let of = |kind: &'static str| streams.iter().filter(move |m| m.kind == kind);
         let named = |index: Option<i64>| streams.iter().find(|m| Some(m.index) == index).map(track_name);
 
-        ui.horizontal_wrapped(|ui| {
+        // Below each other and equally wide, as long as the longer name needs.
+        let audio = of("Audio").next().map(|_| self.choice.audio_index(streams).or(source.default_audio_stream_index));
+        let subtitle = of("Subtitle").next().map(|_| self.choice.subtitle_index(streams).or(source.default_subtitle_stream_index));
+        let longest = [audio, subtitle].into_iter().flatten().filter_map(named).map(|name| {
+            ui.painter().layout_no_wrap(name, egui::TextStyle::Button.resolve(ui.style()), theme::TEXT).size().x
+        });
+        let width = longest.fold(210.0, f32::max) + 40.0;
+        let width = width.min(ui.available_width() - 60.0);
+        egui::Grid::new("tracks").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
             if of("Audio").next().is_some() {
                 let current = self.choice.audio_index(streams).or(source.default_audio_stream_index);
-                picker(ui, "audio", icon::WAVEFORM, named(current).unwrap_or_else(|| "Default audio".into()), |ui| {
+                picker(ui, "audio", width, icon::WAVEFORM, named(current).unwrap_or_else(|| "Default audio".into()), |ui| {
                     for m in of("Audio") {
                         if ui.selectable_label(current == Some(m.index), track_name(m)).clicked() {
                             self.choice.audio = Some(m.clone());
@@ -270,7 +283,7 @@ impl Detail {
                 let current = self.choice.subtitle_index(streams).or(source.default_subtitle_stream_index);
                 let selected = named(current);
                 let off = selected.is_none();
-                picker(ui, "subtitles", icon::SUBTITLES, selected.unwrap_or_else(|| "Subtitles off".into()), |ui| {
+                picker(ui, "subtitles", width, icon::SUBTITLES, selected.unwrap_or_else(|| "Subtitles off".into()), |ui| {
                     if ui.selectable_label(off, "Off").clicked() {
                         self.choice.subtitle = Some(SubtitleChoice::Off);
                     }
@@ -456,13 +469,14 @@ fn track_name(m: &MediaStream) -> String {
     named.unwrap_or_else(|| format!("Track {}", m.index))
 }
 
-fn picker(ui: &mut Ui, id: &str, glyph: &str, selected: String, list: impl FnOnce(&mut Ui)) {
+fn picker(ui: &mut Ui, id: &str, width: f32, glyph: &str, selected: String, list: impl FnOnce(&mut Ui)) {
     ui.label(egui::RichText::new(glyph).font(icon_font(18.0, false)).color(theme::MUTED));
-    egui::ComboBox::from_id_salt(id).selected_text(selected).width(250.0).truncate().show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(id).selected_text(selected).width(width).truncate().show_ui(ui, |ui| {
         // Names can be longer than the closed box.
-        ui.set_min_width(300.0);
+        ui.set_min_width(width.max(300.0));
         list(ui);
     });
+    ui.end_row();
 }
 
 /// A full-width clickable row inside the page margins.
@@ -601,26 +615,39 @@ pub fn format_size(bytes: i64) -> String {
 }
 
 /// Short labels such as "4K", "Dolby Vision" or "TrueHD 7.1".
+/// Such as "4K" and "HDR10".
+fn size_and_range(video: &MediaStream) -> (String, Option<String>) {
+    let (w, h) = (video.width.unwrap_or(0), video.height.unwrap_or(0));
+    // Width too, because widescreen films are cropped in height.
+    let size = match () {
+        _ if w >= 7000 => "8K".into(),
+        _ if w >= 3200 || h >= 2000 => "4K".into(),
+        _ if w >= 1800 || h >= 1000 => "1080p".into(),
+        _ if w >= 1200 || h >= 700 => "720p".into(),
+        _ => format!("{h}p"),
+    };
+    let range = match video.video_range_type.as_deref() {
+        Some(r) if r.starts_with("DOVI") => Some("Dolby Vision".into()),
+        Some("HDR10Plus") => Some("HDR10+".into()),
+        Some(r @ ("HDR10" | "HLG")) => Some(r.into()),
+        _ => None,
+    };
+    (size, range)
+}
+
+/// The quality in short, for lists.
+pub fn video_quality(streams: &[MediaStream]) -> Option<String> {
+    let video = streams.iter().find(|m| m.kind == "Video" && m.height.is_some_and(|h| h > 0))?;
+    let (size, range) = size_and_range(video);
+    Some(range.map_or(size.clone(), |r| format!("{size} {r}")))
+}
+
 fn format_tags(source: &MediaSource) -> Vec<String> {
     let mut tags = vec![];
     if let Some(v) = source.media_streams.iter().find(|m| m.kind == "Video") {
-        let (w, h) = (v.width.unwrap_or(0), v.height.unwrap_or(0));
-        // Width too, because widescreen films are cropped in height.
-        tags.push(
-            match () {
-                _ if w >= 7000 => "8K".into(),
-                _ if w >= 3200 || h >= 2000 => "4K".into(),
-                _ if w >= 1800 || h >= 1000 => "1080p".into(),
-                _ if w >= 1200 || h >= 700 => "720p".into(),
-                _ => format!("{h}p"),
-            },
-        );
-        match v.video_range_type.as_deref() {
-            Some(r) if r.starts_with("DOVI") => tags.push("Dolby Vision".into()),
-            Some("HDR10Plus") => tags.push("HDR10+".into()),
-            Some(r @ ("HDR10" | "HLG")) => tags.push(r.into()),
-            _ => {}
-        }
+        let (size, range) = size_and_range(v);
+        tags.push(size);
+        tags.extend(range);
         tags.extend(v.codec.as_ref().map(|c| c.to_uppercase()));
     }
     if let Some(a) = source.media_streams.iter().find(|m| m.kind == "Audio") {
@@ -644,7 +671,6 @@ fn format_tags(source: &MediaSource) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::MediaStream;
 
     #[test]
     fn tags_name_the_formats_people_know() {

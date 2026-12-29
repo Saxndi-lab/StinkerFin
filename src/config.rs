@@ -90,6 +90,12 @@ pub struct Look {
     pub card_size: CardSize,
     pub rows_as: RowStyle,
     pub lists_as: ListStyle,
+    /// How many titles are side by side where they are a list, in rows and in whole lists. With 0
+    /// it goes by the width of the window.
+    pub rows_columns: usize,
+    pub lists_columns: usize,
+    /// How many lines such a row has until "Show all".
+    pub rows_lines: usize,
     pub accent: [u8; 3],
     pub background: Background,
     /// Makes `Background::Black` black all over, for screens whose black pixels are off.
@@ -106,6 +112,9 @@ impl Default for Look {
             card_size: CardSize::default(),
             rows_as: RowStyle::default(),
             lists_as: ListStyle::default(),
+            rows_columns: 0,
+            lists_columns: 0,
+            rows_lines: 3,
             accent: [157, 123, 255],
             background: Background::default(),
             oled: false,

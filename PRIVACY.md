@@ -16,7 +16,7 @@ StinkerFin keeps its data in `%LOCALAPPDATA%\StinkerFin`:
 - A random number that tells your server which device is signed in.
 - Copies of artwork, so that pages open faster.
 - Videos and subtitles that you download, and how far you watched them, until your server knows. You can choose another folder for the videos.
-- IMDb's list of scores, NVIDIA's libraries if you asked for them, an update that is about to be installed, and prepared graphics programs (shaders).
+- IMDb's list of scores, OMDb's answers of the last two weeks, NVIDIA's libraries if you asked for them, an update that is about to be installed, and prepared graphics programs (shaders).
 - From version 0.5.2 on, a short log of the last start, and of the last crash with the error behind it. They aren't sent anywhere.
 
 The access tokens, the Seerr key and the GitHub token are encrypted for your Windows account. Everything else there isn't, including the OMDb key, so anyone who can open your Windows account's files can read it.
@@ -32,8 +32,9 @@ Whoever you connect to sees your IP address, as with any connection on the inter
 | **Your Jellyfin server** | Whenever you use the app | Your sign-in, the name of your PC, the random device number, the app's version, and what you do there: what you open, search, play, rate or mark, and how far you watched |
 | **Your Seerr server** | Only if you connect it in the settings | Your key, your searches and requests, and which Seerr user they are for |
 | **TMDB** (image.tmdb.org) | On pages with titles to request through Seerr | Which posters and pictures of the cast are loaded, and so which titles you look at there |
-| **IMDb** (datasets.imdbws.com) | When you open a title that has an IMDb number, at most about once a week | Nothing about the title. The app fetches the list of all scores |
-| **OMDb** (omdbapi.com) | Only if you enter an OMDb key, when you open a title | Your key and the title's IMDb number |
+| **Metadata services of your server**, such as TMDB, fanart.tv or TheTVDB | On the page to change a title's artwork | Which pictures are loaded, and so for which title |
+| **IMDb** (datasets.imdbws.com) | When you open a title that has an IMDb number, or see it in the List layout, at most about once a week | Nothing about the title. The app fetches the list of all scores |
+| **OMDb** (omdbapi.com) | Only if you enter an OMDb key, when you open a title or see it in the List layout | Your key and the title's IMDb number |
 | **Wikipedia** (en.wikipedia.org) | When you open a person your server has no biography for | The person's name |
 | **GitHub** (api.github.com) | At the start and twice a day, unless you switch off update checks, and when you download an update | The app's name, and your token if you entered one |
 | **NVIDIA** (pypi.nvidia.com) | Only if you ask for NVIDIA's libraries in the player's RTX menu | The app's name, and which file is fetched |

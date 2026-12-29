@@ -9,7 +9,7 @@ use egui::{
 use egui_phosphor::regular as icon;
 
 use super::theme::{self, Weight, font, icon_font};
-use super::{Action, Cx};
+use super::{Action, Cx, artwork, facts};
 use crate::api::{ImageRef, Item};
 use crate::couch;
 use crate::config::CardSize;
@@ -286,9 +286,13 @@ impl Form {
     }
 }
 
+pub fn width_beside(card: Rect, art: Rect) -> f32 {
+    card.max.x - art.max.x - 40.0
+}
+
 /// The text of a card that has it next to the picture.
-pub fn text_beside(ui: &Ui, card: Rect, art: Rect, lit: bool, title: &str, facts: &str, overview: Option<&str>) {
-    let (x, width) = (art.max.x + 20.0, card.max.x - art.max.x - 40.0);
+pub fn text_beside(ui: &Ui, card: Rect, art: Rect, lit: bool, title: &str, facts: LayoutJob, overview: Option<&str>) {
+    let (x, width) = (art.max.x + 20.0, width_beside(card, art));
     if lit {
         ui.painter().rect_filled(card, RADIUS, theme::surface());
     }
@@ -296,7 +300,10 @@ pub fn text_beside(ui: &Ui, card: Rect, art: Rect, lit: bool, title: &str, facts
     let rows = ((card.height() - 64.0) / line).floor().clamp(0.0, 5.0) as usize;
     let mut y = card.min.y + 8.0;
     y += text_block(ui, pos2(x, y), width, 1, font(17.0, Weight::SemiBold), theme::TEXT, title).y + 3.0;
-    y += text_block(ui, pos2(x, y), width, 1, font(13.0, Weight::Medium), theme::MUTED, facts).y + 7.0;
+    let facts = ui.painter().layout_job(facts);
+    let below = facts.size().y + 7.0;
+    ui.painter().galley(pos2(x, y), facts, theme::MUTED);
+    y += below;
     if let Some(text) = overview.filter(|_| rows > 0) {
         text_block(ui, pos2(x, y), width.min(900.0), rows, font(13.5, Weight::Regular), theme::TEXT.gamma_multiply(0.85), text);
     }
@@ -315,8 +322,13 @@ pub fn item_card(ui: &mut Ui, cx: &mut Cx, item: &Item, place: Place, form: Form
     let art = form.art(rect);
     let active = response.hovered() || response.has_focus();
     if let Text::Beside(_) = form.text {
-        let facts = item_facts(item, false);
-        text_beside(ui, rect, art, active, item.card_title(), &facts, item.overview.as_deref());
+        let extra = facts::of_item(ui, cx, item);
+        let [mut before, after] = facts_and_genres(item, false);
+        // The score stays last, next to the others.
+        let score = before.iter().position(|f| f.starts_with('★')).unwrap_or(before.len());
+        before.splice(score..score, extra.quality.clone());
+        let facts = facts::line(ui, &before, &extra, &after, width_beside(rect, art));
+        text_beside(ui, rect, art, active, item.card_title(), facts, item.overview.as_deref());
     }
     let hover = ui.ctx().animate_bool_with_time(response.id, active, 0.12);
     cover_image(ui, cx, art, picture(item, form.shape).as_ref(), RADIUS, placeholder_icon(item));
@@ -387,6 +399,12 @@ pub fn text_below(ui: &Ui, art: Rect, title: &str, subtitle: &str) {
 
 /// Episode, year, length, age rating, score and genres.
 pub fn item_facts(item: &Item, has_imdb: bool) -> String {
+    let mut out = facts_and_genres(item, has_imdb).concat();
+    out.retain(|s| !s.is_empty());
+    out.join("  ·  ")
+}
+
+fn facts_and_genres(item: &Item, has_imdb: bool) -> [Vec<String>; 2] {
     let mut out: Vec<String> = vec![];
     if item.kind == "Episode" {
         out.extend(item.episode_code());
@@ -396,12 +414,10 @@ pub fn item_facts(item: &Item, has_imdb: bool) -> String {
     out.extend(item.official_rating.clone());
     // From TMDB or IMDb, depending on the server.
     out.extend(item.community_rating.filter(|_| !has_imdb).map(|r| format!("★ {r:.1}")));
-    out.extend(item.genres.iter().take(3).cloned());
-    out.retain(|s| !s.is_empty());
-    out.join("  ·  ")
+    [out, item.genres.iter().take(3).cloned().collect()]
 }
 
-fn menu_button(ui: &mut Ui, glyph: &str, label: &str) -> Response {
+pub fn menu_button(ui: &mut Ui, glyph: &str, label: &str) -> Response {
     ui.add(egui::Button::new(icon_text(glyph, label, 14.0, Weight::Medium)).frame_when_inactive(false))
 }
 
@@ -425,6 +441,17 @@ fn item_menu(ui: &mut Ui, cx: &mut Cx, item: &Item) {
         }
     } else if item.is_playable() && menu_button(ui, icon::DOWNLOAD_SIMPLE, "Download to this PC").clicked() {
         cx.offline.add(std::slice::from_ref(item));
+    }
+    artwork::menu(ui, cx, item);
+}
+
+/// What a right-click on a title's banner or on the poster of its page offers.
+pub fn picture_menu(response: &Response, cx: &mut Cx, item: &Item) {
+    if cx.offline.is_online() {
+        egui::Popup::context_menu(response).show(|ui| {
+            ui.set_min_width(180.0);
+            artwork::menu(ui, cx, item);
+        });
     }
 }
 
@@ -727,6 +754,13 @@ pub fn pill(ui: &mut Ui, text: &str) {
         });
 }
 
+pub const IMDB_YELLOW: Color32 = Color32::from_rgb(245, 197, 24);
+
+/// Rotten Tomatoes calls 60% and up fresh.
+pub fn tomato_color(percent: u8) -> Color32 {
+    if percent >= 60 { Color32::from_rgb(250, 92, 66) } else { Color32::from_rgb(120, 190, 70) }
+}
+
 /// The scores that are known, each a link where there is a page to open.
 pub fn score_pills(ui: &mut Ui, found: &Scores, imdb_id: &str) {
     if found.imdb.is_none() && found.rotten_tomatoes.is_none() && found.audience.is_none() && found.problem.is_none() {
@@ -736,19 +770,17 @@ pub fn score_pills(ui: &mut Ui, found: &Scores, imdb_id: &str) {
         ui.spacing_mut().item_spacing.x = 8.0;
         if let Some(score) = found.imdb {
             let url = format!("https://www.imdb.com/title/{imdb_id}/");
-            let pill = score_pill(ui, "IMDb", &format!("{score:.1}"), Color32::from_rgb(245, 197, 24));
+            let pill = score_pill(ui, "IMDb", &format!("{score:.1}"), IMDB_YELLOW);
             linked(ui, pill, "Open on IMDb", Some(&url));
         }
-        let (red, green) = (Color32::from_rgb(250, 92, 66), Color32::from_rgb(120, 190, 70));
         let page = found.tomatoes_url.as_deref();
         if let Some(score) = found.rotten_tomatoes {
-            // Rotten Tomatoes calls 60% and up fresh.
-            let (color, word) = if score >= 60 { (red, "Fresh") } else { (green, "Rotten") };
+            let (color, word) = (tomato_color(score), if score >= 60 { "Fresh" } else { "Rotten" });
             let pill = score_pill(ui, "Rotten Tomatoes", &format!("{score}%"), color);
             linked(ui, pill, &format!("{word}, from critics"), page);
         }
         if let Some(score) = found.audience {
-            let pill = score_pill(ui, "Audience", &format!("{score}%"), if score >= 60 { red } else { green });
+            let pill = score_pill(ui, "Audience", &format!("{score}%"), tomato_color(score));
             linked(ui, pill, "Viewers on Rotten Tomatoes", page);
         }
         if let Some(problem) = found.problem {

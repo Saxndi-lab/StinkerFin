@@ -10,7 +10,7 @@ use super::filters::filters;
 use super::theme::{self, Weight, font};
 use super::widgets::{
     CardShape, PAGE_MARGIN, Place, banner_art, banner_height, banner_shade, card_row, cover_image_from_top,
-    error_notice, fading_image, icon_button, icon_text, notice, placeholder_icon, primary_button, second_button, skeleton_row, text_block,
+    error_notice, fading_image, icon_button, icon_text, notice, picture_menu, placeholder_icon, primary_button, second_button, skeleton_row, text_block,
 };
 use super::layouts::{self, Entry};
 use super::{Action, Cx, look, requests};
@@ -323,7 +323,8 @@ struct Hero {
 /// and how many there are, and `from` is the one it replaces with how far that is.
 fn hero(ui: &mut Ui, cx: &mut Cx, item: &Item, place: Option<(usize, usize)>, from: Option<(&Item, f32)>) -> Hero {
     let height = banner_height(ui);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
+    let (rect, banner) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::CLICK);
+    picture_menu(&banner, cx, item);
     let art = banner_art(rect);
     let picture = item.backdrop();
     match (from, &picture) {
@@ -549,6 +550,8 @@ impl Library {
         self.query.detailed = cx.settings.look.lists_as.has_text();
         // In a narrow window, they get a line of their own.
         let below = ui.available_width() < 1240.0;
+        let narrow = ui.available_width() < 800.0;
+        let wide = if narrow { 110.0 } else { 150.0 };
         ui.horizontal(|ui| {
             ui.add_space(PAGE_MARGIN);
             ui.heading(&self.title);
@@ -562,7 +565,7 @@ impl Library {
                 ui.add_space(PAGE_MARGIN);
                 egui::ComboBox::from_id_salt("sort")
                     .selected_text(self.query.sort.label())
-                    .width(150.0)
+                    .width(wide)
                     .show_ui(ui, |ui| {
                         for s in SortBy::ALL {
                             ui.selectable_value(&mut self.query.sort, s, s.label());
@@ -571,7 +574,7 @@ impl Library {
                 if let Some(genres) = self.genres.value.as_ref().filter(|g| !g.is_empty()) {
                     egui::ComboBox::from_id_salt("genre")
                         .selected_text(self.query.genre.as_deref().unwrap_or("All genres"))
-                        .width(150.0)
+                        .width(wide)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.query.genre, None, "All genres");
                             for g in genres {
@@ -583,8 +586,10 @@ impl Library {
                     filters(ui, &mut self.query.filter, true);
                 }
                 if self.query.parent.is_some() {
-                    ui.toggle_value(&mut self.query.favorites, icon_text(icon::HEART, "Favorites", 14.0, Weight::Medium));
-                    ui.toggle_value(&mut self.query.unplayed, icon_text(icon::EYE_SLASH, "Unwatched", 14.0, Weight::Medium));
+                    let label = if narrow { icon_text(icon::HEART, "", 14.0, Weight::Medium) } else { icon_text(icon::HEART, "Favorites", 14.0, Weight::Medium) };
+                    ui.toggle_value(&mut self.query.favorites, label).on_hover_text("Only favorites");
+                    let label = if narrow { icon_text(icon::EYE_SLASH, "", 14.0, Weight::Medium) } else { icon_text(icon::EYE_SLASH, "Unwatched", 14.0, Weight::Medium) };
+                    ui.toggle_value(&mut self.query.unplayed, label).on_hover_text("Only unwatched");
                 }
             });
         });

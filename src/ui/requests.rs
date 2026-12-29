@@ -10,12 +10,12 @@ use super::browse::SearchBox;
 use super::filters::filters;
 use super::theme::{self, Weight, font, icon_font};
 use super::widgets::{
-    CardShape, Form, PAGE_MARGIN, Text, text_below, text_beside, cover_image, error_notice, icon_text, notice, person_card, pill, primary_button, row, second_button, score_pills, segments,
+    CardShape, Form, PAGE_MARGIN, Text, text_below, text_beside, width_beside, cover_image, error_notice, icon_text, notice, person_card, pill, primary_button, row, second_button, score_pills, segments,
     section_title, title_banner,
 };
 use super::layouts::{self, Entry};
 use super::person::long_date;
-use super::{Action, Cx};
+use super::{Action, Cx, facts};
 use crate::api::{ImageRef, Item};
 use crate::couch;
 use crate::filter::{Filter, Length};
@@ -57,12 +57,12 @@ pub fn title_card(ui: &mut Ui, cx: &mut Cx, title: &Title, form: Form) -> egui::
     let art = form.art(rect);
     if let Text::Beside(_) = form.text {
         let lit = response.hovered() || response.has_focus();
-        let mut facts = title_facts(title, None);
+        let (full, extra) = facts::of_title(ui, cx, title);
+        let [mut before, after] = facts_and_genres(full.as_ref().unwrap_or(title), None);
         // The picture is too small for it.
-        if let Some(label) = state_label(title, false) {
-            facts = format!("{label}  ·  {facts}");
-        }
-        text_beside(ui, rect, art, lit, title.name(), &facts, title.overview.as_deref());
+        before.splice(0..0, state_label(title, false));
+        let facts = facts::line(ui, &before, &extra, &after, width_beside(rect, art));
+        text_beside(ui, rect, art, lit, title.name(), facts, title.overview.as_deref());
     }
     let glyph = if title.media_type == Kind::Tv { icon::TELEVISION } else { icon::FILM_SLATE };
     cover_image(ui, cx, art, title_picture(title, form.shape).as_ref(), 10, glyph);
@@ -102,13 +102,16 @@ pub fn kind_and_year(title: &Title) -> String {
 
 /// Its kind, year, length and genres.
 pub fn title_facts(title: &Title, scores: Option<&Scores>) -> String {
+    facts_and_genres(title, scores).concat().join("  ·  ")
+}
+
+fn facts_and_genres(title: &Title, scores: Option<&Scores>) -> [Vec<String>; 2] {
     let mut facts = vec![kind_and_year(title)];
     facts.extend(title.runtime.filter(|m| *m > 0).map(|m| format!("{m} min")));
     // From The Movie Database, so not next to another score out of 10.
     let imdb = scores.and_then(|s| s.imdb);
     facts.extend(title.vote_average.filter(|v| *v > 0.0 && imdb.is_none()).map(|v| format!("★ {v:.1}")));
-    facts.extend(title.genres.iter().take(3).map(|g| g.name.clone()));
-    facts.join("  ·  ")
+    [facts, title.genres.iter().take(3).map(|g| g.name.clone()).collect()]
 }
 
 /// Needs the title's details, for its number at IMDb. Runs on a worker.

@@ -10,13 +10,19 @@ Removed, and Known limits. The release pages of versions before 0.5.0 were added
 - "Trailer" on the pages of movies, shows and episodes, on titles to request, and on the suggestions of the home page. A trailer that is a file on your server plays in the app. Others open at YouTube in your browser. If none is known, the button searches YouTube for it.
 - Pages of titles to request show the cast and crew, the platform they were released on, the release country, and where they are streaming now.
 - Windows tells you when something you requested can be watched. A click on the notification opens the title. This works while the app is open, or the next time it opens. Settings > Seerr has a switch for it, and a button that shows an example.
+- Change the artwork of a title in your library: right-click it, or its poster or banner on its page, and choose "Change artwork". The page lists every picture that your server's metadata services have for it, by kind (title card, banner, wide card, logo and more) and by language. The change is made on your server, so all your devices and everyone who uses it see it, and it takes an administrator's account.
+- The List layout shows the video quality and the scores from IMDb and Rotten Tomatoes in the line with the year, the length and the genres. For a show, the quality is that of its newest episode. Titles to request have the scores there too.
+- Choose how much the List layout shows, under "Titles" in "Customize": 1 to 6 rows for each heading on the home page and "Discover", and up to 4 titles side by side, there and in libraries.
 - "Patch notes" in Settings shows what is new in this version, and in all versions before it.
 
 ### Changed
 - "Customize" moved from the home page to the sidebar, so it is there on every page. It opens next to the page you are on, and the page moves aside, so you see what changes.
+- The subtitles are chosen below the audio on a title's page, instead of next to it.
+- Scores from OMDb are kept for two weeks, because a free key is only good for 1,000 questions a day. The app says so when they are used up.
 
 ### Fixed
 - In a narrow window, the filters under "Discover" covered "Your requests", and the switches in Settings were outside the window.
+- In a narrow window, the filters of a library covered its name.
 - In a low window, "Couch mode" and "Settings" were missing at the bottom of the sidebar. It scrolls now.
 
 ## 0.5.5 (2026-12-29)
