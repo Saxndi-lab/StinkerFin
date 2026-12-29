@@ -144,7 +144,6 @@ fn is_intact(path: &Path, sha256: &str) -> bool {
 /// Fetches the installer and makes sure that it is complete and unchanged.
 fn download(update: &Update, token: &str, done: &AtomicU64) -> Result<String, String> {
     let path = installer(&update.version);
-    // From before the app was closed.
     if is_intact(&path, &update.sha256) {
         return Ok(update.version.clone());
     }
@@ -195,7 +194,14 @@ pub struct Updater {
 impl Updater {
     /// Checks now and then. Returns what to tell the user once a download has ended.
     pub fn tick(&mut self, ctx: &egui::Context, on: bool, token: &str) -> Option<String> {
-        self.found.poll();
+        if self.found.poll()
+            && let Some(Some(update)) = &self.found.value
+            && !self.fetched.is_loading()
+            && installer(&update.version).exists()
+        {
+            // Downloaded before the app was closed. Installing checks the file.
+            self.fetched.value = Some(update.version.clone());
+        }
         if on && self.checked.is_none_or(|at| at.elapsed() > CHECK_EVERY) {
             self.check(ctx, token);
         }

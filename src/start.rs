@@ -87,8 +87,10 @@ pub fn tell(why: &str) {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW};
+        // Drivers can say a lot, which is for the log.
+        let short = why.char_indices().nth(200).map_or(why.to_owned(), |(end, _)| format!("{}…", &why[..end]));
         let text = format!(
-            "{} had to close.\n\n{why}\n\nStart it again, and it leaves out what could be the reason. \
+            "{} had to close.\n\n{short}\n\nStart it again, and it leaves out what could be the reason. \
              The details are in\n{}",
             crate::APP_NAME,
             log_file().display()
