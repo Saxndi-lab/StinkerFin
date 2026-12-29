@@ -29,7 +29,7 @@ use crate::ui::person::Person;
 use crate::ui::requests::{Requests, TitlePage};
 use crate::ui::syncplay::Groups;
 use crate::ui::theme::{self, Weight, font, icon_font};
-use crate::ui::widgets::{icon_button, icon_text};
+use crate::ui::widgets::{icon_button, icon_text, logo};
 use crate::ui::{Action, Cx, settings};
 use crate::start;
 use crate::update::{self, Step, Updater};
@@ -719,7 +719,7 @@ fn sidebar(
             if !compact {
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
-                    ui.label(egui::RichText::new(icon::PLAY_CIRCLE).font(icon_font(24.0, true)).color(theme::accent()));
+                    logo(ui, 26.0);
                     ui.label(egui::RichText::new(crate::APP_NAME).font(font(18.0, Weight::Bold)));
                 });
                 ui.add_space(12.0);

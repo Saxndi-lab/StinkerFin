@@ -13,10 +13,28 @@ use super::{Action, Cx};
 use crate::api::{ImageRef, Item};
 use crate::couch;
 use crate::config::CardSize;
+use crate::images;
 use crate::web::Scores;
 
 pub const PAGE_MARGIN: f32 = 36.0;
 const RADIUS: u8 = 10;
+
+/// The app's icon, `size` points wide.
+pub fn logo(ui: &mut Ui, size: f32) {
+    let ctx = ui.ctx().clone();
+    let width = (size * ctx.pixels_per_point()).round() as usize;
+    let id = egui::Id::unique(("logo", width));
+    let texture = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)).or_else(|| {
+        // In just the size it is shown in, because the graphics card would leave out pixels.
+        let picture = images::shrink(images::decode(include_bytes!("../../assets/icon.png"))?, width);
+        let texture = ctx.load_texture("logo", picture, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+        Some(texture)
+    });
+    if let Some(texture) = texture {
+        ui.add(egui::Image::new((texture.id(), Vec2::splat(size))));
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum CardShape {

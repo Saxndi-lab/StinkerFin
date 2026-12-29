@@ -134,6 +134,8 @@ Section
   WriteRegDWORD HKCU "${UNINST}" "EstimatedSize" "${SIZE_KB}"
   WriteRegDWORD HKCU "${UNINST}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINST}" "NoRepair" 1
+  ; Windows keeps pictures of icons, and would go on showing the old one after an update.
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 
 ; What Windows itself notes about programs: which ones ran, how often, under which name. All of

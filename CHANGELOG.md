@@ -7,6 +7,7 @@ Removed, and Known limits. The release pages of versions before 0.5.0 were added
 ## 0.5.2 (2026-12-29)
 
 ### Changed
+- A new icon: the fish, also in the sidebar and on the sign-in page.
 - Updates only happen when you start them. The app tells you about a new version, "Download" fetches it, and "Install" installs it when it suits you. Before, one click did all of it and restarted the app as soon as the download was done.
 - A downloaded update stays ready to install, even after the app was closed.
 - Uninstalling removes everything: settings, sign-ins, downloads, the profile in NVIDIA's driver, a pin on the taskbar, and the entries that Windows keeps in the registry about the app and its setup. Only downloads in a folder that you chose yourself stay.

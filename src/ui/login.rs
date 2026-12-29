@@ -7,7 +7,7 @@ use egui::{RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 
 use super::theme::{self, Weight, font};
-use super::widgets::{gradient, icon_text, primary_button};
+use super::widgets::{gradient, icon_text, logo, primary_button};
 use crate::APP_NAME;
 use crate::api::{AuthResult, Client, DiscoveredServer, ServerInfo, discover, is_exposed};
 use crate::config::Session;
@@ -142,11 +142,12 @@ impl Login {
         let glow = egui::Color32::from_rgb(38, 26, 78);
         gradient(ui, area, [glow, theme::bg(), theme::bg(), theme::bg()]);
         let more = self.accounts.len() as f32 * 50.0;
-        let height = if self.server.is_some() { 560.0 } else { 420.0 + more };
+        let height = if self.server.is_some() { 590.0 } else { 450.0 + more };
         let mut entry = None;
         ui.add_space(((area.height() - height) / 2.0).max(16.0));
         ui.vertical_centered(|ui| {
-            ui.label(RichText::new(icon::PLAY_CIRCLE).font(theme::icon_font(52.0, true)).color(theme::accent()));
+            logo(ui, 72.0);
+            ui.add_space(4.0);
             ui.label(RichText::new(APP_NAME).font(font(30.0, Weight::Bold)));
             ui.add_space(10.0);
             egui::Frame::new().fill(theme::sidebar()).stroke(theme::outline()).corner_radius(16).inner_margin(28).show(ui, |ui| {

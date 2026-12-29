@@ -1,3 +1,5 @@
+<img src="assets/icon-large.png" width="112" alt="">
+
 # StinkerFin
 
 A fast, native [Jellyfin](https://jellyfin.org) client for Windows 11, written in Rust.

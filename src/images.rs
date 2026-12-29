@@ -233,7 +233,7 @@ fn fetch(client: &Client, key: &Key) -> Option<ColorImage> {
 }
 
 /// Saved pictures can be a lot larger than they are shown.
-fn shrink(img: ColorImage, width: usize) -> ColorImage {
+pub fn shrink(img: ColorImage, width: usize) -> ColorImage {
     let [w, h] = img.resolution();
     if w < width * 3 / 2 {
         return img;
