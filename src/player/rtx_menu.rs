@@ -239,6 +239,16 @@ impl Player {
         }
         let filter = filters(&self.settings, &s.video, size, self.able(&rtx::status()));
         if filter != self.rtx {
+            let (v, p) = (&s.video, &s.picture);
+            start::note(&format!(
+                "{:?}, video {}×{} decoded by {}, shown {}×{}, filter: {filter}",
+                rtx::card(),
+                v.w,
+                v.h,
+                if s.hwdec.is_empty() { "the processor" } else { &s.hwdec },
+                p.w,
+                p.h
+            ));
             start::frames(self.settings.rtx_frames > 1 && filter.contains("vapoursynth"));
             self.mpv.command(&["vf", "set", &filter]);
             self.rtx_holds |= filter.contains("vapoursynth");
