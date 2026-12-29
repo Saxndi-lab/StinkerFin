@@ -85,8 +85,6 @@ pub struct Settings {
     pub rtx_model: u32,
     /// Has RIFE make the frames, also where NVIDIA could.
     pub rtx_rife: bool,
-    /// Has AMD's driver make the frames instead of RIFE.
-    pub amd_frames: bool,
     pub rtx_hdr: bool,
     /// Keeps the driver's HDR for games away from the app's pages.
     pub no_game_hdr: bool,
@@ -137,7 +135,6 @@ impl Default for Settings {
             rtx_frames: 1,
             rtx_model: 1,
             rtx_rife: false,
-            amd_frames: false,
             rtx_hdr: false,
             no_game_hdr: true,
             rtx_rates: false,

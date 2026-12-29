@@ -25,6 +25,10 @@ fn log_file() -> PathBuf {
     data_dir().join("start.txt")
 }
 
+fn crash_file() -> PathBuf {
+    data_dir().join("crash.txt")
+}
+
 /// Whether the start before failed, so that this one does without what isn't needed.
 pub fn is_safe() -> bool {
     SAFE.load(Relaxed)
@@ -81,9 +85,35 @@ pub fn end() {
     let _ = std::fs::remove_file(marker());
 }
 
+/// Is there while frames are being made, the hardest work for the graphics card and its driver.
+fn frames_marker() -> PathBuf {
+    data_dir().join("making-frames")
+}
+
+/// Call this when making frames starts and ends.
+pub fn frames(on: bool) {
+    let _ = if on { std::fs::write(frames_marker(), "") } else { std::fs::remove_file(frames_marker()) };
+}
+
+/// Notes that no more frames are being made once the player has closed.
+pub struct NoFrames;
+
+impl Drop for NoFrames {
+    fn drop(&mut self) {
+        frames(false);
+    }
+}
+
+/// Whether the app ended in the middle of making frames. Only says so once.
+pub fn frames_failed() -> bool {
+    std::fs::remove_file(frames_marker()).is_ok()
+}
+
 /// Shows why the app can't go on.
 pub fn tell(why: &str) {
     note(why);
+    // The next start writes a new log.
+    let _ = std::fs::copy(log_file(), crash_file());
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW};
@@ -93,7 +123,7 @@ pub fn tell(why: &str) {
             "{} had to close.\n\n{short}\n\nStart it again, and it leaves out what could be the reason. \
              The details are in\n{}",
             crate::APP_NAME,
-            log_file().display()
+            crash_file().display()
         );
         let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
         // On a thread of its own, because the main one may be in the middle of a message.

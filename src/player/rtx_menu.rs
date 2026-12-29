@@ -2,6 +2,7 @@
 //! the menu, mpv's filters and shaders, and the display of frame rates.
 
 use super::*;
+use crate::start;
 use crate::rtx::{self, Card, Cleaning, Fetching, Level, Part, Plan, Tuning};
 
 const LEVELS: [(Level, &str, &str); 6] = [
@@ -43,8 +44,6 @@ pub(super) enum Choice {
     Frames(u32),
     Model,
     Method,
-    /// More frames than AMD's driver makes, so RIFE makes them.
-    RifeFrames(u32),
     Hdr,
     Rates,
     License,
@@ -81,8 +80,6 @@ struct Able {
     cleans: bool,
     /// RIFE makes the frames.
     rife: bool,
-    /// AMD's driver does.
-    amd: bool,
     /// NVIDIA's libraries and driver can do something.
     rtx: bool,
 }
@@ -137,10 +134,6 @@ fn filters(chosen: &Settings, video: &VideoParams, size: Vec2, able: Able) -> St
     if video.w <= 0 || video.h <= 0 {
         return String::new();
     }
-    if able.amd && chosen.rtx_frames > 1 {
-        // Only takes pictures that are on the card.
-        return "format=d3d11,amf_frc".into();
-    }
     let level = if able.rtx { chosen.rtx_upscaling } else { Level::Off };
     // Video with an odd size can't have half as much colour.
     let whole = video.w % 2 == 0 && video.h % 2 == 0;
@@ -178,13 +171,8 @@ impl Player {
             hdr: self.hdr_screen(),
             cleans: rtx::card().cleans(),
             rife: self.uses_rife(),
-            amd: self.uses_amd(),
             rtx: rtx::card().is_rtx(),
         }
-    }
-
-    fn uses_amd(&self) -> bool {
-        self.settings.amd_frames && !self.amd_failed && rtx::card() == Card::Amd
     }
 
     /// Whether something changes the picture right now.
@@ -194,7 +182,7 @@ impl Player {
 
     /// Whether frames are being made.
     fn makes_frames(&self) -> bool {
-        self.rtx.contains("vapoursynth") || self.rtx.contains("amf_frc")
+        self.rtx.contains("vapoursynth")
     }
 
     /// Whether RIFE makes the frames, because it was chosen or because NVIDIA can't.
@@ -205,21 +193,6 @@ impl Player {
     /// RIFE comes with the app.
     fn frames_ready(&self) -> bool {
         self.uses_rife() || rtx::ready()
-    }
-
-    /// mpv takes AMD's filter out if the card or the driver can't do it, and plays on.
-    fn watch_amd(&mut self, s: &State) {
-        let playing = s.started && !s.paused && !s.buffering && !s.seeking;
-        if !playing || !self.rtx.contains("amf_frc") {
-            self.amd_since = None;
-            return;
-        }
-        let since = *self.amd_since.get_or_insert_with(Instant::now);
-        let rate = |text: &str| text.parse::<f64>().unwrap_or(0.0);
-        let (before, after) = (rate(&s.fps), rate(&s.filtered_fps));
-        if since.elapsed() > Duration::from_secs(4) && before > 0.0 && after < before * 1.5 {
-            self.amd_failed = true;
-        }
     }
 
     /// Enlarging and HDR on cards that aren't RTX.
@@ -262,16 +235,11 @@ impl Player {
             return;
         }
         if !rtx::card().is_rtx() {
-            self.watch_amd(s);
             self.enhance_open(s, size);
         }
         let filter = filters(&self.settings, &s.video, size, self.able(&rtx::status()));
         if filter != self.rtx {
-            if filter.contains("amf_frc") {
-                // mpv keeps the filters it had if this one can't start, and RIFE's frames
-                // would then pass for AMD's.
-                self.mpv.command(&["vf", "set", ""]);
-            }
+            start::frames(self.settings.rtx_frames > 1 && filter.contains("vapoursynth"));
             self.mpv.command(&["vf", "set", &filter]);
             self.rtx_holds |= filter.contains("vapoursynth");
             self.rtx = filter;
@@ -370,7 +338,6 @@ impl Player {
             }
             Menu::RtxFrames => {
                 rows.push(back());
-                let amd = self.uses_amd();
                 rows.extend(FRAMES.iter().map(|n| {
                     let (label, new) = (format!("{n}×"), fps * *n as f64);
                     let detail = match s.display_fps.parse::<f64>() {
@@ -381,21 +348,11 @@ impl Player {
                         _ => rate_text(new),
                     };
                     let label = if *n == 1 { "Off" } else { &label };
-                    if amd && *n > 2 {
-                        return row(label, format!("{detail}, with RIFE"), false, rtx(Choice::RifeFrames(*n)));
-                    }
-                    let on = c.rtx_frames == *n || amd && *n == 2 && c.rtx_frames > 1;
-                    row(label, detail, on, rtx(Choice::Frames(*n)))
+                    row(label, detail, c.rtx_frames == *n, rtx(Choice::Frames(*n)))
                 }));
                 let model = MODELS[c.rtx_model.min(2) as usize].into();
-                // AMD's driver decides by the size of the video.
-                let (model, action) =
-                    if amd { ("Automatic".into(), MenuAction::Nothing) } else { (model, rtx(Choice::Model)) };
-                rows.push(row("Quality", model, false, action));
+                rows.push(row("Quality", model, false, rtx(Choice::Model)));
                 let (method, action) = match rtx::card().needs_rife() {
-                    _ if amd => ("AMD", rtx(Choice::Method)),
-                    _ if self.amd_failed => ("RIFE, AMD's didn't start", rtx(Choice::Method)),
-                    _ if rtx::card() == Card::Amd => ("RIFE", rtx(Choice::Method)),
                     _ if !is_rtx => ("RIFE", MenuAction::Nothing),
                     true => ("RIFE, for RTX 20 and 30", MenuAction::Nothing),
                     false => (if c.rtx_rife { "RIFE" } else { "NVIDIA" }, rtx(Choice::Method)),
@@ -492,12 +449,6 @@ impl Player {
                 needs_files = n > 1 && !rife;
             }
             Choice::Model => c.rtx_model = next(0..3, c.rtx_model),
-            Choice::RifeFrames(n) => (c.amd_frames, c.rtx_frames) = (false, n),
-            Choice::Method if !card.is_rtx() => {
-                // Another try if it didn't start before.
-                c.amd_frames = std::mem::take(&mut self.amd_failed) || !c.amd_frames;
-                self.amd_since = None;
-            }
             Choice::Method => {
                 c.rtx_rife ^= true;
                 needs_files = c.rtx_frames > 1 && !c.rtx_rife;
@@ -530,16 +481,11 @@ impl Player {
         }
         let status = rtx::status();
         let fps: f64 = s.fps.parse().unwrap_or(0.0);
-        let amd = self.uses_amd();
-        let steps = if amd { self.settings.rtx_frames.min(2) } else { self.settings.rtx_frames };
-        let failed = steps > 1 && !amd && (status.failed(Part::Frames).is_some() || !self.frames_ready());
+        let steps = self.settings.rtx_frames;
+        let failed = steps > 1 && (status.failed(Part::Frames).is_some() || !self.frames_ready());
         let on = steps > 1 && self.makes_frames() && !failed;
         let wanted = fps * steps as f64 * s.speed;
-        let rate = match amd {
-            true => s.filtered_fps.parse::<f64>().ok().map(|rate| rate * s.speed),
-            false => status.rate.map(f64::from),
-        };
-        let measured = rate.filter(|_| !s.paused);
+        let measured = status.rate.map(f64::from).filter(|_| !s.paused);
         let new = match measured {
             _ if steps > 1 && !self.frames_ready() => "Needs a download".into(),
             _ if failed => "Not available".into(),
@@ -551,11 +497,10 @@ impl Player {
         let mut note = vec![];
         if on {
             note.push(match () {
-                () if amd => format!("{steps}× AMD"),
                 () if self.uses_rife() => format!("{steps}× RIFE"),
                 () => format!("{steps}×"),
             });
-            if status.work > 0.0 && !amd {
+            if status.work > 0.0 {
                 note.push(format!("{:.1} ms per frame", status.work));
             }
         }
@@ -591,9 +536,6 @@ impl Player {
         }
         if self.makes_hdr {
             parts.push("HDR".into());
-        }
-        if self.rtx.contains("amf_frc") {
-            parts.push("2× frames by AMD".into());
         }
         if p.w != v.w {
             parts.push(format!("{}×{}", p.w, p.h));
@@ -654,7 +596,7 @@ mod tests {
     #[test]
     fn filters_follow_the_choice_and_what_is_possible() {
         let screen = vec2(3840.0, 2160.0);
-        let all = Able { levels: true, frames: true, hdr: true, cleans: true, rife: false, amd: false, rtx: true };
+        let all = Able { levels: true, frames: true, hdr: true, cleans: true, rife: false, rtx: true };
         let none = Able { levels: false, frames: false, hdr: false, ..all };
         let full_hd = video(1920, 1080, "bt.1886");
         let mut c = Settings { rtx_upscaling: Level::High, rtx_frames: 4, rtx_hdr: true, ..Default::default() };
@@ -685,7 +627,7 @@ mod tests {
     #[test]
     fn other_cards_have_shaders_and_frames_but_nothing_from_nvidia() {
         let (full_hd, screen) = (video(1920, 1080, "bt.1886"), vec2(3840.0, 2160.0));
-        let open = Able { levels: false, frames: true, hdr: true, cleans: true, rife: true, amd: false, rtx: false };
+        let open = Able { levels: false, frames: true, hdr: true, cleans: true, rife: true, rtx: false };
         let mut c = Settings { rtx_upscaling: Level::High, rtx_hdr: true, ..Default::default() };
         assert_eq!(filters(&c, &full_hd, screen, open), "");
         assert_eq!(shader(&c, &full_hd, screen), "ArtCNN_C4F32.glsl");
@@ -701,7 +643,6 @@ mod tests {
         }
         c.rtx_frames = 4;
         assert!(filters(&c, &full_hd, screen, open).ends_with("user-data=-1.3840.2160.4.1.1"));
-        assert_eq!(filters(&c, &full_hd, screen, Able { amd: true, ..open }), "format=d3d11,amf_frc");
         for file in ["FSR", "ArtCNN_C4F16", "ArtCNN_C4F16_DS", "ArtCNN_C4F32", "ArtCNN_C4F32_DS"] {
             assert!(std::path::Path::new("assets/shaders").join(file).with_extension("glsl").exists());
         }

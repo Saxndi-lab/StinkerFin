@@ -16,7 +16,7 @@ StinkerFin keeps its data in `%LOCALAPPDATA%\StinkerFin`:
 - Copies of artwork, so that pages open faster.
 - Videos and subtitles that you download, and how far you watched them, until your server knows. You can choose another folder for the videos.
 - IMDb's list of scores, NVIDIA's libraries if you asked for them, an update that is about to be installed, and prepared graphics programs (shaders).
-- From version 0.5.2 on, a short log of the last start, which names the error if the app couldn't open. It isn't sent anywhere.
+- From version 0.5.2 on, a short log of the last start, and of the last crash with the error behind it. They aren't sent anywhere.
 
 The access tokens, the Seerr key and the GitHub token are encrypted for your Windows account. Everything else there isn't, including the OMDb key, so anyone who can open your Windows account's files can read it.
 

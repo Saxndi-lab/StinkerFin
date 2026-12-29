@@ -22,6 +22,7 @@ use crate::config::Settings;
 use crate::discord::Presence;
 use crate::mpv::{Ended, Mpv, State, Track, VideoParams, exe_dir, hdr_is_on};
 use crate::offline::{Offline, Title};
+use crate::start;
 use crate::syncplay::{Playback, Wish};
 use crate::tasks::Load;
 use crate::ui::theme;
@@ -223,9 +224,6 @@ pub struct Player {
     /// mpv makes HDR.
     shader: &'static str,
     makes_hdr: bool,
-    /// Since when AMD's frames should be coming without a break, and whether they didn't.
-    amd_since: Option<Instant>,
-    amd_failed: bool,
     window: i64,
     hdr_seen: Cell<(bool, Option<Instant>)>,
 
@@ -256,6 +254,8 @@ pub struct Player {
     /// The last preview by its number and width, for when only the pointer moved.
     thumb: Option<(u32, u32, Arc<Vec<u8>>)>,
     subtitles_raised: bool,
+    /// Last, so that a crash while mpv closes counts as well.
+    _frames: start::NoFrames,
 }
 
 // ------------------------------------------------------------------ reporting
@@ -537,10 +537,9 @@ impl Player {
             rtx_size: (Vec2::ZERO, Instant::now()),
             shader: "",
             makes_hdr: false,
-            amd_since: None,
-            amd_failed: false,
             window,
             hdr_seen: Cell::default(),
+            _frames: start::NoFrames,
             menu: None,
             menu_scroll: 0,
             menu_row: None,
@@ -698,7 +697,6 @@ impl Player {
         settings.rtx_frames = self.settings.rtx_frames;
         settings.rtx_model = self.settings.rtx_model;
         settings.rtx_rife = self.settings.rtx_rife;
-        settings.amd_frames = self.settings.amd_frames;
         settings.rtx_hdr = self.settings.rtx_hdr;
         settings.rtx_rates = self.settings.rtx_rates;
     }

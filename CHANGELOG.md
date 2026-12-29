@@ -11,9 +11,11 @@ Removed, and Known limits. The release pages of versions before 0.5.0 were added
 - Updates only happen when you start them. The app tells you about a new version, "Download" fetches it, and "Install" installs it when it suits you. Before, one click did all of it and restarted the app as soon as the download was done.
 - A downloaded update stays ready to install, even after the app was closed.
 - Uninstalling removes everything: settings, sign-ins, downloads, the profile in NVIDIA's driver, a pin on the taskbar, and the entries that Windows keeps in the registry about the app and its setup. Only downloads in a folder that you chose yourself stay.
-- If the app can't start, it says so and why, and writes it to start.txt in its data folder. The next start then leaves out what is most likely to cause trouble, such as DirectX 12.
+- If the app can't start or crashes, it says so and why, and keeps the details in crash.txt in its data folder. After a failed start, the next one leaves out what is most likely to cause trouble, such as DirectX 12.
+- If the app stops while it makes extra frames, frame generation is off at the next start, so the same video doesn't stop it again.
 
 ### Fixed
+- Frame generation could crash the app on AMD cards when "Method" was set to "AMD". That method is gone, because the part of the video player behind it has a flaw that isn't being fixed. AMD cards use RIFE now, which does 2×, 4× and 6×.
 - The app closed again right after starting on Windows, in the first downloads of 0.5.0 and 0.5.1. A fault in a new version of the Rust compiler damaged them while they were built on GitHub. The build now stays on a version that works, and stops if a program has this damage.
 
 ## 0.5.1 (2026-12-29)

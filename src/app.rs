@@ -925,7 +925,12 @@ impl eframe::App for App {
         if self.first_frame {
             self.first_frame = false;
             start::note("First frame");
-            if start::is_safe() {
+            if start::frames_failed() {
+                self.config.settings.rtx_frames = 1;
+                self.config.save();
+                let text = "The app stopped while it was making extra frames, so frame generation is off now. You can switch it on again in the player.";
+                self.show_toast(&ctx, text.into());
+            } else if start::is_safe() {
                 let text = "The last start failed, so Discord, the graphics driver's extras and a few other things are off until you open the app again.";
                 self.show_toast(&ctx, text.into());
             }

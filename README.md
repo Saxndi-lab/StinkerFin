@@ -66,7 +66,7 @@ The levels and NVIDIA's frame generation need a part of NVIDIA's Video Effects S
 NVIDIA's libraries only run on RTX cards. On all others, the button is called "AI" and opens "Enhance video", where other methods do the same jobs. All of it comes with the app.
 
 - **Upscaling.** Low is AMD's FSR 1. Medium and High are the open AI model ArtCNN in two sizes. "Video is: Noisy or soft" picks a version of it that also cleans and sharpens. The first time, the picture stops for a few seconds while Windows prepares the model. Where there is little to enlarge (less than 1.3 times), all levels use FSR.
-- **Frame generation** at 2x, 4x or 6x with RIFE, on any card with Vulkan. On AMD cards, "Method" switches to the frame generation in AMD's driver, which is much lighter and always doubles. If the driver or card doesn't have it, the player goes on with RIFE.
+- **Frame generation** at 2x, 4x or 6x with RIFE, on any card with Vulkan.
 - **Normal video to HDR**, while HDR is on in Windows. The player does this with a fixed formula, not with AI as RTX HDR does.
 
 ## Offline use
