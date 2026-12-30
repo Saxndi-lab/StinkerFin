@@ -4,6 +4,33 @@ What changed for people who use the app, newest version first. The section of a 
 the text of its release page. Headings, where there is something to say: Added, Changed, Fixed,
 Removed, and Known limits. The release pages of versions before 0.5.0 were added afterwards.
 
+## 0.5.7 (2026-12-30)
+
+This version has no new features. The code of the whole app was gone over for faults.
+
+### Fixed
+- Playback: when the connection to your server broke in the middle of a film, the app could take it for the end, mark the film as watched and go on with the next episode. It now keeps your place, tries again for a minute and a half, for example while the server restarts, and goes on where you were.
+- Playback: the audio and subtitles you choose in the player also count for the next episodes, and your server remembers them for the title.
+- Playback: changing the quality or the audio right after a jump went back to where you were before the jump. A title started from the beginning could go on at the old position when the server had to convert it.
+- Playback: skipping while a title was still loading could take you to its beginning.
+- Playback: holding a key such as Space or F no longer pauses or switches full screen over and over.
+- Playback: closing the player just after a preview picture was shown at the seek bar could crash the app.
+- Home page: one row that couldn't be loaded replaced the whole page with an error. The rest is there now.
+- Libraries: sorted by "Random", some titles came twice and others were missing.
+- Libraries: a part of a library that couldn't be loaded stayed empty. It is tried again after a few seconds.
+- A power cut right after changing a setting could lose all settings and the sign-in.
+- F5 also reloads the lists under "Requests", the scores and the video quality, and connects to Seerr again if that failed at the start.
+- The notification that a request is ready got lost if Seerr didn't answer at that moment.
+- Scores: a passing fault at OMDb was kept for two weeks as "no score". In lists, titles that IMDb doesn't know could hold up the scores of the others.
+- SyncPlay: if the server's proxy doesn't allow live connections, joining went on forever. The app now says why it doesn't work.
+- Quick Connect no longer gives up when the connection fails for a moment.
+- Libraries: "Random" was hidden at the end of the list of orders, and an empty "Favorites" page spoke of filters that weren't set.
+- Change artwork: the message after saving could name the wrong kind of picture.
+- Downloads: removing a title just as its download failed could leave files behind.
+
+### Changed
+- Less work for the graphics card on the "Change artwork" page, and less for the processor in long lists with scores.
+
 ## 0.5.6 (2026-12-29)
 
 ### Added

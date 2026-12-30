@@ -1,6 +1,7 @@
 //! Settings and the saved sign-in, stored per Windows user.
 
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -399,14 +400,22 @@ impl Config {
     pub fn save(&self) {
         let dir = data_dir();
         let _ = std::fs::create_dir_all(&dir);
-        // Write then rename, so a crash can't leave a half-written file.
-        let tmp = dir.join("config.json.tmp");
-        if let Ok(json) = serde_json::to_vec_pretty(self)
-            && std::fs::write(&tmp, json).is_ok()
-        {
-            let _ = std::fs::rename(&tmp, dir.join("config.json"));
+        if let Ok(json) = serde_json::to_vec_pretty(self) {
+            let _ = write_safely(&dir.join("config.json"), &json);
         }
     }
+}
+
+/// Writes then renames, so a crash can't leave a half-written file. Without waiting for the
+/// disk in between, a power cut could leave an empty one.
+pub fn write_safely(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(tmp, path)
 }
 
 fn random_id() -> String {

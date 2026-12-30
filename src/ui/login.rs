@@ -9,7 +9,7 @@ use egui_phosphor::regular as icon;
 use super::theme::{self, Weight, font};
 use super::widgets::{gradient, icon_text, logo, primary_button};
 use crate::APP_NAME;
-use crate::api::{AuthResult, Client, DiscoveredServer, ServerInfo, discover, is_exposed};
+use crate::api::{AuthResult, Client, DiscoveredServer, ServerInfo, discover, is_exposed, unreachable};
 use crate::config::Session;
 use crate::tasks::Load;
 
@@ -290,6 +290,8 @@ impl Login {
         if ui.link("Use a different server").clicked() {
             self.server = None;
             self.quick = None;
+            // An answer that is still on its way isn't for the next server.
+            self.login = Load::default();
             self.error = None;
             self.focus_next = true;
         }
@@ -310,6 +312,7 @@ fn start_quick(ctx: &egui::Context, client: Client) -> Quick {
             Err(e) => return send(QuickEvent::Failed(e)),
         };
         send(QuickEvent::Code(started.code));
+        let mut failures = 0;
         loop {
             // Ends when the page drops its half of the channel.
             if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) = stop.recv_timeout(Duration::from_secs(3)) {
@@ -322,7 +325,9 @@ fn start_quick(ctx: &egui::Context, client: Client) -> Quick {
                         Err(e) => QuickEvent::Failed(e),
                     });
                 }
-                Ok(_) => {}
+                Ok(_) => failures = 0,
+                // The connection may come back while the code is still good.
+                Err(e) if unreachable(&e) && failures < 10 => failures += 1,
                 Err(_) => return send(QuickEvent::Failed("The code expired. Try again.".into())),
             }
         }

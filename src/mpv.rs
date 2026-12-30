@@ -7,6 +7,7 @@
 //! `State`. A synchronous call could wait for mpv's window thread while that waits
 //! for the UI thread, which would freeze the app.
 
+use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
@@ -178,6 +179,8 @@ struct Ctx {
     handle: Handle,
     /// Set, under the lock, just before the handle is destroyed.
     closed: RwLock<bool>,
+    /// Pixels that mpv may still be reading. They stay until it is gone, or others came after them.
+    lent: Mutex<VecDeque<Arc<Vec<u8>>>>,
 }
 // SAFETY: libmpv documents its client API as thread-safe, and `closed` guards the
 // end of the handle's life.
@@ -246,7 +249,7 @@ impl Mpv {
             for name in STRINGS {
                 (api.observe_property)(ctx, 0, cstr(name).as_ptr(), FORMAT_STRING);
             }
-            let ctx = Arc::new(Ctx { handle: ctx, closed: RwLock::new(false) });
+            let ctx = Arc::new(Ctx { handle: ctx, closed: RwLock::new(false), lent: Mutex::default() });
             let state = Arc::new(Mutex::new(State { speed: 1.0, ..Default::default() }));
             let (thread_ctx, thread_state, egui) = (ctx.clone(), state.clone(), egui.clone());
             std::thread::Builder::new()
@@ -279,14 +282,35 @@ impl Mpv {
         self.command(&["set", name, value]);
     }
 
+    /// Shows pixels of `size` over the video at `at`, as overlay number 2.
+    pub fn show_pixels(&self, pixels: Arc<Vec<u8>>, at: [i32; 2], size: [u32; 2]) {
+        assert!(pixels.len() >= (size[0] * size[1] * 4) as usize);
+        let [left, top] = at.map(|n| n.to_string());
+        let [width, height] = size.map(|n| n.to_string());
+        let (address, stride) = (format!("&{}", pixels.as_ptr() as usize), (size[0] * 4).to_string());
+        // mpv copies them when it runs the command, a moment after it was queued.
+        let mut lent = self.ctx.lent.lock().unwrap();
+        lent.push_back(pixels);
+        if lent.len() > 32 {
+            lent.pop_front();
+        }
+        self.command(&["overlay-add", "2", &left, &top, &address, "0", "bgra", &width, &height, &stride]);
+    }
+
+    pub fn hide_pixels(&self) {
+        self.command(&["overlay-remove", "2"]);
+    }
+
     /// Forgets the previous file's state and opens `url` with options for this file
     /// only. Setting them beforehand would change the file still playing, and mpv
     /// drops such changes when the next one starts. Values must not contain commas.
-    pub fn load(&self, url: &str, options: &[(&str, &str)]) {
+    pub fn load(&self, url: &str, paused: bool, options: &[(&str, &str)]) {
+        self.set("pause", if paused { "yes" } else { "no" });
         {
             let mut s = self.state();
             let (loaded, speed, display_fps) = (s.loaded, s.speed, std::mem::take(&mut s.display_fps));
-            *s = State { loaded, speed, display_fps, ..Default::default() };
+            // mpv only tells what changes, which being paused may not.
+            *s = State { loaded, paused, speed, display_fps, ..Default::default() };
         }
         let options: Vec<String> = options.iter().map(|(k, v)| format!("{k}={v}")).collect();
         let options = options.join(",");

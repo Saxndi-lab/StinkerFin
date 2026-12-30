@@ -159,6 +159,11 @@ fn call(client: &Client, calls: &Receiver<Call>, connected: &AtomicBool, tell: &
         while joining && !connected.load(Ordering::Relaxed) && since.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(30));
         }
+        if joining && !connected.load(Ordering::Relaxed) {
+            // Often a proxy in front of the server that doesn't let websockets through.
+            tell(Event::Failed("SyncPlay needs a live connection (WebSocket), and your server or its proxy didn't allow one".into()));
+            continue;
+        }
         let done = match &call {
             Call::New(name) => post("New", &json!({ "GroupName": name })),
             Call::Join(id) => post("Join", &json!({ "GroupId": id })),

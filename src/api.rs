@@ -532,7 +532,8 @@ impl LibraryQuery {
 
     /// Whether `library_page` gives everything at once, instead of a page.
     pub fn is_whole(&self) -> bool {
-        self.filter.length != Length::Any
+        // The server shuffles again for each page, so titles would come twice or not at all.
+        self.filter.length != Length::Any || self.sort == SortBy::Random
     }
 }
 
@@ -593,6 +594,7 @@ fn describe(err: ureq::Error) -> String {
         ureq::Error::Timeout(_) => "The server took too long to answer".into(),
         ureq::Error::HostNotFound => "No server with that name was found".into(),
         ureq::Error::ConnectionFailed => "Couldn't connect to the server".into(),
+        ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => "Couldn't connect to the server".into(),
         other => format!("Connection problem: {other}"),
     }
 }
@@ -959,9 +961,9 @@ impl Client {
         if !q.is_whole() {
             return self.get("/Items", &query);
         }
-        // Jellyfin can't filter by length, but says how long each title is.
         query.retain(|(name, _)| !["startIndex", "limit"].contains(name));
         let mut list: ItemList = self.get("/Items", &query)?;
+        // Jellyfin can't filter by length, but says how long each title is.
         list.items.retain(|i| q.filter.length.has(i.runtime_secs() / 60.0));
         list.total_record_count = list.items.len();
         Ok(list)

@@ -41,6 +41,10 @@ pub struct Facts {
     all: HashMap<String, Entry>,
     /// The key for OMDb that they were looked up with.
     key: String,
+    /// The frame that `running` is for.
+    frame: u64,
+    /// How many lookups are under way.
+    running: usize,
 }
 
 impl Facts {
@@ -50,23 +54,34 @@ impl Facts {
             *self = Self { key: key.to_owned(), ..Default::default() };
         }
         let frame = ui.ctx().cumulative_frame_nr();
-        // Whatever left the screen before its turn, or failed, gets another try when it is back.
-        self.all.retain(|_, e| {
-            let done = e.scores.value.is_some() || e.about.value.is_some() && !e.scores.is_loading() && e.scores.error.is_none();
-            done || e.seen + 10 > frame
-        });
-        let running = self.all.values().filter(|e| e.about.is_loading() || e.scores.is_loading()).count();
+        // There can be thousands, so not again for each card.
+        if self.frame != frame {
+            self.frame = frame;
+            // Whatever left the screen before its turn, or failed, gets another try when it is back.
+            self.all.retain(|_, e| {
+                let done = e.scores.value.is_some() || e.about.value.is_some() && !e.scores.is_loading() && e.scores.error.is_none();
+                done || e.seen + 10 > frame
+            });
+            self.running = self.all.values().filter(|e| e.about.is_loading() || e.scores.is_loading()).count();
+        }
         // Not for everything that flies by.
         let still = ui.input(|i| i.smooth_scroll_delta() == Vec2::ZERO && !i.pointer.any_down());
         let entry = self.all.entry(id.to_owned()).or_default();
         entry.seen = frame;
         entry.about.poll();
         entry.scores.poll();
+        if entry.scores.is_idle()
+            && let Some(about) = entry.about.value.as_ref().filter(|a| a.title.is_none() && a.imdb_id.is_empty())
+        {
+            // Without a number at IMDb, there is nothing more to ask.
+            entry.scores.value = Some(Scores { rotten_tomatoes: about.tomatoes, ..Default::default() });
+        }
         let missing = entry.about.is_idle() || entry.about.value.is_some() && entry.scores.is_idle();
-        let go = still && running < AT_ONCE;
+        let go = still && self.running < AT_ONCE;
         if missing && !go {
             ui.ctx().request_repaint_after_secs(0.1);
         }
+        self.running += usize::from(missing && go);
         (entry, go)
     }
 }
@@ -102,7 +117,6 @@ pub fn of_item(ui: &Ui, cx: &mut Cx, item: &Item) -> Extra {
     } else if go
         && entry.scores.is_idle()
         && let Some(about) = &entry.about.value
-        && !about.imdb_id.is_empty()
     {
         let (id, key) = (about.imdb_id.clone(), cx.settings.omdb_key.clone());
         let mut found = Scores { rotten_tomatoes: about.tomatoes, ..Default::default() };

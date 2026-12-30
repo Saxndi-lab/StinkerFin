@@ -10,7 +10,7 @@ use super::filters::filters;
 use super::theme::{self, Weight, font};
 use super::widgets::{
     CardShape, PAGE_MARGIN, Place, banner_art, banner_height, banner_shade, card_row, cover_image_from_top,
-    error_notice, fading_image, icon_button, icon_text, notice, picture_menu, placeholder_icon, primary_button, second_button, skeleton_row, text_block,
+    error_notice, fading_image, icon_button, icon_text, notice, picture_menu, placeholder_icon, primary_button, second_button, section_title, skeleton_row, text_block,
 };
 use super::layouts::{self, Entry};
 use super::{Action, Cx, look, requests};
@@ -149,7 +149,10 @@ impl Home {
         for (_, l) in &mut self.latest {
             l.poll();
         }
-        let failed = self.resume.error.clone().filter(|_| self.resume.value.is_none());
+        // One row that fails doesn't take the others with it.
+        let missing = |l: &Load<Vec<Item>>| l.value.is_none() && !l.is_loading();
+        let alone = missing(&self.next_up) && missing(&self.suggestions) && self.latest.iter().all(|l| missing(&l.1));
+        let failed = self.resume.error.clone().filter(|_| self.resume.value.is_none() && alone);
         if let Some(e) = failed {
             if unreachable(&e) && cx.offline.has_ready() {
                 let hint = "You can still watch what is on this PC. This page comes back once your server does.";
@@ -238,7 +241,14 @@ impl Home {
         match &load.value {
             Some(items) => items_section(ui, cx, &title, items, shape),
             None if load.is_loading() => skeleton_row(ui, &title, shape.unwrap_or(CardShape::Poster), size),
-            None => {}
+            None => {
+                let Some(e) = &load.error else { return };
+                ui.add_space(14.0);
+                egui::Frame::new().inner_margin(egui::Margin::symmetric(PAGE_MARGIN as i8, 0)).show(ui, |ui| {
+                    section_title(ui, &title);
+                    ui.label(egui::RichText::new(format!("Couldn't load this row. {e}. F5 tries again.")).color(theme::MUTED));
+                });
+            }
         }
     }
 
@@ -451,6 +461,7 @@ fn pager(ui: &mut Ui, right: egui::Pos2, room: f32, shown: usize, count: usize) 
 // ------------------------------------------------------------------- library
 
 const PAGE_SIZE: usize = 100;
+const RETRY_AFTER: f64 = 10.0;
 
 pub struct Library {
     title: String,
@@ -460,6 +471,8 @@ pub struct Library {
     genres: Load<Vec<String>>,
     /// Bumped on every new query, so the grid scrolls back to the top.
     generation: u32,
+    /// When pages that couldn't be loaded get another try.
+    retry_at: f64,
 }
 
 impl Library {
@@ -481,6 +494,7 @@ impl Library {
             total: None,
             genres: Load::start(ctx, move || c.genres(&id)),
             generation: 0,
+            retry_at: 0.0,
         }
     }
 
@@ -501,6 +515,7 @@ impl Library {
             total: None,
             genres: Load::default(),
             generation: 0,
+            retry_at: 0.0,
         }
     }
 
@@ -533,10 +548,15 @@ impl Library {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let now = ui.input(|i| i.time);
         for load in self.pages.values_mut() {
-            if load.poll()
-                && let Some(list) = &load.value
-            {
+            if !load.poll() {
+                continue;
+            }
+            if load.error.is_some() {
+                self.retry_at = now + RETRY_AFTER;
+            }
+            if let Some(list) = &load.value {
                 self.total = Some(list.total_record_count);
             }
         }
@@ -566,6 +586,7 @@ impl Library {
                 egui::ComboBox::from_id_salt("sort")
                     .selected_text(self.query.sort.label())
                     .width(wide)
+                    .height(360.0)
                     .show_ui(ui, |ui| {
                         for s in SortBy::ALL {
                             ui.selectable_value(&mut self.query.sort, s, s.label());
@@ -575,6 +596,7 @@ impl Library {
                     egui::ComboBox::from_id_salt("genre")
                         .selected_text(self.query.genre.as_deref().unwrap_or("All genres"))
                         .width(wide)
+                        .height(500.0)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.query.genre, None, "All genres");
                             for g in genres {
@@ -616,7 +638,15 @@ impl Library {
             return;
         }
         if self.total == Some(0) {
-            notice(ui, icon::FILM_SLATE, "Nothing here", "No titles match these filters.");
+            let q = &self.query;
+            let text = if q.filter.is_on() || q.genre.is_some() || q.unplayed || (q.favorites && q.parent.is_some()) {
+                "No titles match these filters."
+            } else if q.favorites {
+                "Titles you mark with the heart show up here."
+            } else {
+                "There are no titles in here yet."
+            };
+            notice(ui, icon::FILM_SLATE, "Nothing here", text);
             return;
         }
         self.grid(ui, cx);
@@ -633,8 +663,15 @@ impl Library {
         let wanted = wanted.start / size..wanted.end.div_ceil(size);
         // What was only passed on the way isn't worth waiting for.
         self.pages.retain(|n, p| *n == 0 || p.value.is_some() || !p.is_loading() || wanted.contains(n));
+        let left = self.retry_at - ui.input(|i| i.time);
+        let again = left <= 0.0;
+        if !again {
+            // A little more, because egui wakes up early.
+            ui.ctx().request_repaint_after_secs(left as f32 + 0.05);
+        }
         for page in wanted {
-            if self.pages.get(&page).is_none_or(|p| p.is_idle()) {
+            let failed = |p: &Load<ItemList>| p.value.is_none() && p.error.is_some() && !p.is_loading();
+            if self.pages.get(&page).is_none_or(|p| p.is_idle() || again && failed(p)) {
                 self.fetch(ui.ctx(), cx.client, page);
             }
         }

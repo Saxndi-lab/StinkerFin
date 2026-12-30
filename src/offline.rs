@@ -22,6 +22,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::config::write_safely;
 use crate::api::{self, Client, ImageRef, Item, LOCAL, MediaSource, PlaybackRequest, Segment, UserData};
 
 /// How long to wait before trying a server again that can't be reached.
@@ -169,6 +170,10 @@ fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn save_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    save_json_by(write, path, value)
+}
+
+fn save_json_by(write: fn(&Path, &[u8]) -> std::io::Result<()>, path: &Path, value: &impl Serialize) -> Result<(), String> {
     let json = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(storage_problem)?;
@@ -313,7 +318,8 @@ impl Offline {
         let mut entries = self.entries();
         let entry = entries.iter_mut().find(|e| e.title.item.id == id)?;
         let out = f(entry);
-        if let Err(e) = save_json(&self.dir.join(id).join("title.json"), &entry.title) {
+        // An empty file after a power cut would lose the whole download.
+        if let Err(e) = save_json_by(write_safely, &self.dir.join(id).join("title.json"), &entry.title) {
             entry.stage = Stage::Failed(e);
         }
         Some(out)
@@ -470,16 +476,21 @@ impl Offline {
         let Some(mut title) = self.entries().iter().find(|e| e.title.item.id == id).map(|e| e.title.clone()) else {
             return Ok(false);
         };
-        if title.source.id.is_none() {
-            title = self.describe(title)?;
-        }
-        let finished = self.fetch_video(&mut title)?;
+        let finished = self.fetch_files(&mut title);
         // Removed while files were still being written.
         let entries = self.entries();
         if !entries.iter().any(|e| e.title.item.id == id) {
             self.delete_files(&title, &entries);
+            return Ok(false);
         }
-        Ok(finished)
+        finished
+    }
+
+    fn fetch_files(&self, title: &mut Title) -> Result<bool, String> {
+        if title.source.id.is_none() {
+            *title = self.describe(title.clone())?;
+        }
+        self.fetch_video(title)
     }
 
     /// Gets everything about a title but the video itself.

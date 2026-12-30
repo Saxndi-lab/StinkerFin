@@ -40,6 +40,7 @@ use crate::trailer::{self, Trailer};
 use crate::update::{self, Step, Updater};
 
 const LOOK_AGAIN: Duration = Duration::from_secs(20);
+const SAVE_AFTER: Duration = Duration::from_secs(1);
 
 enum Page {
     Home,
@@ -100,9 +101,11 @@ pub struct App {
     toast: Option<(String, f64)>,
     glance: Glance,
     facts: Facts,
-    /// The look was changed, which isn't in the settings file yet.
+    /// What the driver says about its HDR for games.
     game_hdr: Load<GameHdr>,
     first_frame: bool,
+    /// When the settings were last changed, until they are in the file.
+    unsaved: Option<Instant>,
 }
 
 /// The page to sign in on, with the accounts that still are.
@@ -264,6 +267,7 @@ impl App {
             facts: Facts::default(),
             game_hdr: Load::default(),
             first_frame: true,
+            unsaved: None,
         };
         if app.config.settings.no_game_hdr && !start::is_safe() {
             app.game_hdr.reload(ctx, rtx::keep_game_hdr_off);
@@ -444,7 +448,9 @@ impl App {
                 let s = &self.config.settings;
                 main.offline.set_folder(&s.download_folder);
                 self.discord.configure(s.discord);
-                self.config.save();
+                // A slider changes them with every frame, so once they stay as they are.
+                self.unsaved = Some(Instant::now());
+                ctx.request_repaint();
             }
             Action::CheckForUpdate => self.updates.check(ctx, &self.config.settings.update_token),
             Action::Update => match self.updates.go_on(ctx, &self.config.settings.update_token) {
@@ -549,6 +555,14 @@ impl App {
             let c = main.client.clone();
             main.views.reload(&ctx, move || c.views());
             main.refresh(&ctx);
+            for (_, page) in &mut main.stack {
+                match page {
+                    Page::Requests(p) => p.reload(),
+                    Page::Shelf(p) => p.reload(),
+                    _ => {}
+                }
+            }
+            self.facts = Facts::default();
         }
 
         let (update, restyled, leave) = sidebar(ui, main, &mut self.config.settings, &self.updates, self.couch.on);
@@ -568,6 +582,9 @@ impl App {
         };
         if update {
             cx.actions.push(Action::Update);
+        }
+        if reload && cx.seerr.value.is_none() && !cx.seerr.is_loading() && cx.settings.has_seerr() {
+            cx.actions.push(Action::ConnectSeerr);
         }
         if restyled {
             cx.actions.push(Action::SaveSettings);
@@ -951,6 +968,12 @@ impl eframe::App for App {
             self.show_toast(ctx, news);
         }
         self.watch_requests(ctx);
+        if self.unsaved.take_if(|since| since.elapsed() >= SAVE_AFTER).is_some() {
+            self.config.save();
+        } else if let Some(since) = self.unsaved {
+            // Again, because egui wakes up a little early.
+            ctx.request_repaint_after(SAVE_AFTER.saturating_sub(since.elapsed()) + Duration::from_millis(50));
+        }
         if matches!(self.updates.next(), Some((_, Step::Downloading(_)))) {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
@@ -1038,6 +1061,9 @@ impl eframe::App for App {
         self.leave_group();
         let ctx = egui::Context::default();
         self.stop_player(&ctx, true);
+        if self.unsaved.is_some() {
+            self.config.save();
+        }
         rtx::close();
     }
 }

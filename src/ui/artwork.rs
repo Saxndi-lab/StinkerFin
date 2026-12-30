@@ -126,7 +126,8 @@ pub struct Artwork {
     found: Load<Vec<Picture>>,
     own: Load<Vec<OwnPicture>>,
     admin: Load<bool>,
-    saving: Load<()>,
+    /// Knows which kind it is for, because the user may look at another one by then.
+    saving: Load<&'static str>,
     kind: usize,
     language: Language,
 }
@@ -165,9 +166,11 @@ impl Artwork {
         self.found.poll();
         self.own.poll();
         self.admin.poll();
-        if self.saving.poll() && self.saving.value.take().is_some() {
+        if self.saving.poll()
+            && let Some(kind) = self.saving.value.take()
+        {
             self.load_own(&ctx, cx);
-            cx.actions.push(Action::NewArtwork(KINDS[self.kind].name));
+            cx.actions.push(Action::NewArtwork(kind));
         }
 
         ui.add_space(18.0);
@@ -201,10 +204,13 @@ impl Artwork {
         if let Some(choice) = chosen
             && !self.saving.is_loading()
         {
-            let (c, id, kind) = (cx.client.clone(), self.item.id.clone(), KINDS[self.kind].api);
-            self.saving.reload(&ctx, move || match choice {
-                Choice::Own(index) => c.use_own_picture(&id, kind, index),
-                Choice::Found(address) => c.use_picture(&id, kind, &address),
+            let (c, id, kind) = (cx.client.clone(), self.item.id.clone(), &KINDS[self.kind]);
+            self.saving.reload(&ctx, move || {
+                match choice {
+                    Choice::Own(index) => c.use_own_picture(&id, kind.api, index)?,
+                    Choice::Found(address) => c.use_picture(&id, kind.api, &address)?,
+                }
+                Ok(kind.name)
             });
         }
     }

@@ -124,7 +124,8 @@ fn omdb(imdb_id: &str, key: &str) -> Scores {
     let mut state = state();
     match status {
         200 => {
-            let found = parse_omdb(&body);
+            // A fault on their side isn't an answer to remember.
+            let Some(found) = parse_omdb(&body) else { return Scores::default() };
             let known = state.known.get_or_insert_default();
             known.retain(|_, (day, ..)| *day + OMDB_DAYS > today);
             known.insert(imdb_id.to_owned(), (today, found.imdb, found.rotten_tomatoes));
@@ -143,13 +144,16 @@ fn omdb(imdb_id: &str, key: &str) -> Scores {
     }
 }
 
-fn parse_omdb(body: &[u8]) -> Scores {
+/// `None` if this says nothing about the title.
+fn parse_omdb(body: &[u8]) -> Option<Scores> {
     #[derive(Default, Deserialize)]
     #[serde(default, rename_all = "PascalCase")]
     struct Answer {
         #[serde(rename = "imdbRating")]
         imdb: String,
         ratings: Vec<Rating>,
+        response: String,
+        error: String,
     }
     #[derive(Default, Deserialize)]
     #[serde(default, rename_all = "PascalCase")]
@@ -157,14 +161,17 @@ fn parse_omdb(body: &[u8]) -> Scores {
         source: String,
         value: String,
     }
-    let answer: Answer = serde_json::from_slice(body).unwrap_or_default();
+    let answer: Answer = serde_json::from_slice(body).ok()?;
+    if answer.response != "True" && !["Incorrect IMDb ID", "not found"].iter().any(|e| answer.error.contains(e)) {
+        return None;
+    }
     let tomatoes = answer.ratings.iter().find(|r| r.source == "Rotten Tomatoes");
-    Scores {
+    Some(Scores {
         // "N/A" when there is no score.
         imdb: answer.imdb.parse().ok(),
         rotten_tomatoes: tomatoes.and_then(|r| r.value.trim_end_matches('%').parse().ok()),
         ..Default::default()
-    }
+    })
 }
 
 /// The path of a recent copy of IMDb's score file, downloading it when needed.
@@ -308,10 +315,13 @@ mod tests {
     fn omdb_answers_are_read() {
         let body = br#"{"Title":"X","Ratings":[{"Source":"Internet Movie Database","Value":"8.1/10"},
             {"Source":"Rotten Tomatoes","Value":"93%"}],"imdbRating":"8.1","Response":"True"}"#;
-        assert_eq!(parse_omdb(body), Scores { imdb: Some(8.1), rotten_tomatoes: Some(93), ..Default::default() });
+        assert_eq!(parse_omdb(body), Some(Scores { imdb: Some(8.1), rotten_tomatoes: Some(93), ..Default::default() }));
         let missing = br#"{"Ratings":[],"imdbRating":"N/A","Response":"True"}"#;
-        assert_eq!(parse_omdb(missing), Scores::default());
-        assert_eq!(parse_omdb(b"<html>"), Scores::default());
+        assert_eq!(parse_omdb(missing), Some(Scores::default()));
+        assert_eq!(parse_omdb(br#"{"Response":"False","Error":"Incorrect IMDb ID."}"#), Some(Scores::default()));
+        // Not kept, so that it is asked again.
+        assert_eq!(parse_omdb(br#"{"Response":"False","Error":"Error getting data."}"#), None);
+        assert_eq!(parse_omdb(b"<html>"), None);
     }
 
     #[test]

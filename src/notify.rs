@@ -109,10 +109,13 @@ pub struct Awaited {
 }
 
 fn look(seerr: &Seerr, before: &[i64]) -> Result<News, String> {
-    let (awaited, ready) = sort(seerr.asked()?, before);
+    let (mut awaited, ready) = sort(seerr.asked()?, before);
     let ready = ready.into_iter().filter_map(|asked| {
-        // A title without a name can't be told about.
-        let title = seerr.details(asked.kind, asked.tmdb_id).ok()?;
+        let Ok(title) = seerr.details(asked.kind, asked.tmdb_id) else {
+            // A title without a name can't be told about, so the next look tries again.
+            awaited.push(asked.id);
+            return None;
+        };
         let item = asked.library_id.clone().map(|id| Item {
             id,
             name: title.name().to_owned(),
@@ -121,7 +124,9 @@ fn look(seerr: &Seerr, before: &[i64]) -> Result<News, String> {
         });
         Some((words(title.name(), &asked), item))
     });
-    Ok(News { awaited, ready: ready.collect() })
+    let ready = ready.collect();
+    awaited.sort_unstable();
+    Ok(News { awaited, ready })
 }
 
 /// Which requests are still open, and which of those from before are there now.

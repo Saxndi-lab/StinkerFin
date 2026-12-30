@@ -771,7 +771,7 @@ pub fn score_pills(ui: &mut Ui, found: &Scores, imdb_id: &str) {
         if let Some(score) = found.imdb {
             let url = format!("https://www.imdb.com/title/{imdb_id}/");
             let pill = score_pill(ui, "IMDb", &format!("{score:.1}"), IMDB_YELLOW);
-            linked(ui, pill, "Open on IMDb", Some(&url));
+            linked(ui, pill, "Open on IMDb", (!imdb_id.is_empty()).then_some(url.as_str()));
         }
         let page = found.tomatoes_url.as_deref();
         if let Some(score) = found.rotten_tomatoes {

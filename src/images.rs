@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
@@ -10,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use egui::{ColorImage, TextureHandle, TextureOptions};
 
-use crate::api::{Client, ImageRef};
+use crate::api::{ANYWHERE, Client, ImageRef};
 
 /// Mostly they wait for the server.
 const THREADS: usize = 8;
@@ -190,7 +191,8 @@ fn worker(queue: &(Mutex<Queue>, Condvar), tx: &Sender<(Key, Option<ColorImage>)
                 q = queue.1.wait(q).unwrap();
             }
         };
-        let image = fetch(&client, &key);
+        // A damaged file must not take the worker with it.
+        let image = catch_unwind(AssertUnwindSafe(|| fetch(&client, &key))).unwrap_or_default();
         if tx.send((key, image)).is_err() {
             return;
         }
@@ -207,6 +209,8 @@ fn fetch(client: &Client, key: &Key) -> Option<ColorImage> {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     url.hash(&mut h);
     let path = cache_dir().join(format!("{:016x}", h.finish()));
+    // Those from other sites come in one size, which can be far more than a preview needs.
+    let fit = |img| if key.0.kind == ANYWHERE { shrink(img, key.1 as usize) } else { img };
 
     if let Some(img) = std::fs::read(&path).ok().and_then(|b| decode(&b)) {
         // Marks the file as recently used for `trim_disk_cache`. Once a day is enough.
@@ -216,7 +220,7 @@ fn fetch(client: &Client, key: &Key) -> Option<ColorImage> {
         {
             let _ = f.set_modified(SystemTime::now());
         }
-        return Some(img);
+        return Some(fit(img));
     }
     // Pictures of titles on this PC are there without a connection too.
     let saved = crate::offline::image(&client.user_id, &key.0).and_then(|b| decode(&b));
@@ -229,7 +233,7 @@ fn fetch(client: &Client, key: &Key) -> Option<ColorImage> {
     let img = decode(&bytes)?;
     let _ = std::fs::create_dir_all(cache_dir());
     let _ = std::fs::write(&path, &bytes);
-    Some(img)
+    Some(fit(img))
 }
 
 /// Saved pictures can be a lot larger than they are shown.

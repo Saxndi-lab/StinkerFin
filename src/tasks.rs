@@ -1,5 +1,6 @@
 //! Background work: a small thread pool and `Load`, a value that arrives later.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -20,7 +21,8 @@ fn pool() -> &'static Sender<Job> {
                     loop {
                         let job = rx.lock().unwrap().recv();
                         match job {
-                            Ok(job) => job(),
+                            // One that goes wrong must not take the worker with it.
+                            Ok(job) => drop(catch_unwind(AssertUnwindSafe(job))),
                             Err(_) => return,
                         }
                     }
@@ -112,6 +114,24 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
+
+    #[test]
+    fn work_that_goes_wrong_costs_no_worker() {
+        let ctx = egui::Context::default();
+        // More than there are workers.
+        let mut broken: Vec<Load<()>> = (0..WORKERS * 2).map(|_| Load::start(&ctx, || panic!("on purpose"))).collect();
+        for load in &mut broken {
+            while !load.poll() {
+                std::thread::yield_now();
+            }
+            assert!(load.error.is_some());
+        }
+        let mut fine = Load::start(&ctx, || Ok(1));
+        while !fine.poll() {
+            std::thread::yield_now();
+        }
+        assert_eq!(fine.value, Some(1));
+    }
 
     #[test]
     fn what_nobody_waits_for_is_left_out() {

@@ -2,7 +2,7 @@
 //! keeps the server's watch progress up to date.
 
 use std::cell::Cell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::api::{
     Client, Item, MediaSource, MediaStream, PlaybackRequest, RemoteSubtitle, Segment, SubtitleChoice, TrackChoice, Trickplay, secs_to_ticks,
-    ticks_to_secs,
+    ticks_to_secs, unreachable,
 };
 use crate::ass::{Align, Canvas, WHITE, ellipsize, rect};
 use crate::couch::Couch;
@@ -192,6 +192,11 @@ pub struct Player {
     preparing: Load<Prepared>,
     current: Option<Current>,
     tried_transcoding: bool,
+    /// Where the video ended without being over.
+    cut_at: Option<f64>,
+    reconnect: Option<Reconnect>,
+    /// When tracks were chosen in the player, until they are in `choice` for the next episode.
+    chose_tracks: Option<Instant>,
     last_report: Instant,
     last_paused: bool,
     wants_close: bool,
@@ -244,8 +249,6 @@ pub struct Player {
     drawn: String,
     drawn_size: Vec2,
     sheets: HashMap<u32, Load<image::RgbaImage>>,
-    /// Pixel buffers mpv may still be reading.
-    thumbs: VecDeque<Arc<Vec<u8>>>,
     shown_thumb: Option<(u32, i32, i32)>,
     /// The last preview by its number and width, for when only the pointer moved.
     thumb: Option<(u32, u32, Arc<Vec<u8>>)>,
@@ -304,6 +307,7 @@ impl Reporter {
 
 // ------------------------------------------------------------------- choosing
 
+#[derive(Clone)]
 struct OpenRequest {
     item: Item,
     queue: Option<Vec<Item>>,
@@ -341,6 +345,17 @@ fn prepare(offline: &Offline, mut req: OpenRequest) -> Result<Prepared, String> 
         Ok(Prepared { queue, item, source, session, url, transcoding, local: false, start, segments })
     })
 }
+
+/// Opens a video again whose connection broke, for as long as a server may need to restart.
+struct Reconnect {
+    request: OpenRequest,
+    since: Instant,
+    /// When the last try failed.
+    failed: Option<Instant>,
+}
+
+const RECONNECT_FOR: Duration = Duration::from_secs(90);
+const RECONNECT_EVERY: Duration = Duration::from_secs(3);
 
 /// Which file of an item to play, and how.
 struct Stream {
@@ -516,6 +531,9 @@ impl Player {
             preparing: Load::default(),
             current: None,
             tried_transcoding: false,
+            cut_at: None,
+            reconnect: None,
+            chose_tracks: None,
             last_report: Instant::now(),
             last_paused: false,
             wants_close: false,
@@ -556,7 +574,6 @@ impl Player {
             drawn: String::new(),
             drawn_size: Vec2::ZERO,
             sheets: HashMap::new(),
-            thumbs: VecDeque::new(),
             shown_thumb: None,
             thumb: None,
             subtitles_raised: false,
@@ -585,11 +602,10 @@ impl Player {
         let trickplay = p.item.preview(&source_id).map(|(width, t)| (width, t.clone()));
 
         let (aid, sid) = if p.transcoding { ("auto".into(), "no".into()) } else { default_tracks(&p.source) };
-        self.set_paused(self.group.is_some());
         let loaded_before = self.mpv.state().loaded;
         // A file on this PC needs no cache, except if its folder is on a network, which mpv sees.
         let (cache, ahead) = if p.local { ("auto", "10") } else { ("yes", "60") };
-        self.mpv.load(&p.url, &[
+        self.mpv.load(&p.url, self.group.is_some(), &[
             ("start", &format!("{:.3}", p.start)),
             ("aid", &aid),
             ("sid", &sid),
@@ -647,6 +663,7 @@ impl Player {
         }
         let Some((source, new)) = self.adding.value.take() else { return };
         self.delay_subtitles(-self.subtitle_delay);
+        self.chose_tracks = Some(Instant::now());
         let Some(cur) = &mut self.current else { return };
         if cur.transcoding {
             // The server may be drawing others into the picture.
@@ -696,17 +713,8 @@ impl Player {
     pub fn hand_over(&self) -> Option<(Item, f64, TrackChoice)> {
         let cur = self.current.as_ref()?;
         let s = self.mpv.state();
-        let (audio, subtitle) = selected_streams(&cur.source, cur.transcoding, &s.tracks);
-        let stream = |index: Option<i64>| cur.source.media_streams.iter().find(|m| Some(m.index) == index).cloned();
-        let choice = TrackChoice {
-            audio: stream(audio),
-            subtitle: match subtitle {
-                Some(-1) => Some(SubtitleChoice::Off),
-                _ => stream(subtitle).map(|m| SubtitleChoice::Track(Box::new(m))),
-            },
-        };
         let position = if s.started { self.position(s.time) } else { cur.start };
-        Some((cur.item.clone(), position, choice))
+        Some((cur.item.clone(), position, chosen_tracks(cur, &s.tracks)))
     }
 
     /// Whether another item is on its way, so the old status can stay until then.
@@ -716,11 +724,12 @@ impl Player {
 
     /// Reports the end of the current item, if one is playing.
     fn finish_current(&mut self) {
+        let cut_off = self.cut_off(&self.mpv.state()).is_some();
         if let Some(cur) = self.current.take()
             && cur.reported_start
         {
             let s = self.mpv.state().clone();
-            let position = if s.ended == Some(Ended::Finished) { s.duration.max(s.time) } else { s.time };
+            let position = if s.ended == Some(Ended::Finished) && !cut_off { s.duration.max(s.time) } else { self.position(s.time) };
             self.reporter.send("/Stopped", report_body(&cur, position, &s, self.volume, self.muted));
         }
     }
@@ -741,6 +750,8 @@ impl Player {
         self.delay_subtitles(-self.subtitle_delay);
         self.queue.remove(0);
         self.tried_transcoding = false;
+        self.cut_at = None;
+        self.reconnect = None;
         let req = OpenRequest {
             item: self.queue[0].clone(),
             queue: Some(self.queue.clone()),
@@ -761,6 +772,8 @@ impl Player {
         self.finish_current();
         self.delay_subtitles(-self.subtitle_delay);
         self.tried_transcoding = false;
+        self.cut_at = None;
+        self.reconnect = None;
         self.choice = choice.clone();
         let item = Item { id, ..Default::default() };
         let req = OpenRequest {
@@ -816,12 +829,13 @@ impl Player {
     /// the server is transcoding.
     fn restart(&mut self, ctx: &egui::Context, transcode: bool, audio: Option<i64>, subtitle: Option<i64>) {
         let Some(cur) = &self.current else { return };
-        let position = self.mpv.state().time;
-        let (audio_now, subtitle_now) = selected_streams(&cur.source, cur.transcoding, &self.mpv.state().tracks);
+        let s = self.mpv.state().clone();
+        let position = if s.started { self.position(s.time) } else { cur.start };
+        let (audio_now, subtitle_now) = selected_streams(&cur.source, cur.transcoding, &s.tracks);
         let req = OpenRequest {
             item: cur.item.clone(),
             queue: Some(self.queue.clone()),
-            start: Some(if position > 0.0 { position } else { cur.item.resume_secs() }),
+            start: Some(position),
             max_bitrate: self.settings.max_bitrate,
             force_transcode: transcode,
             source: cur.source.id.clone(),
@@ -829,6 +843,9 @@ impl Player {
             subtitle: subtitle.or(subtitle_now),
             choice: TrackChoice::default(),
         };
+        // After what the user chose, an error is better than waiting.
+        let broke = s.started && s.ended.is_some() && !cur.local;
+        self.reconnect = broke.then(|| Reconnect { request: req.clone(), since: Instant::now(), failed: None });
         self.finish_current();
         self.request(ctx, req);
     }
@@ -839,10 +856,21 @@ impl Player {
         self.mpv.pass_input_through();
         if self.preparing.poll() {
             if let Some(p) = self.preparing.value.take() {
+                self.reconnect = None;
                 self.begin(p);
             } else if let Some(e) = self.preparing.error.take() {
-                return Outcome::Failed(e);
+                match &mut self.reconnect {
+                    Some(r) if unreachable(&e) && r.since.elapsed() < RECONNECT_FOR => r.failed = Some(Instant::now()),
+                    _ => return Outcome::Failed(e),
+                }
+                self.say("The connection to your server broke. Trying again…".into());
             }
+        }
+        if let Some(r) = &mut self.reconnect
+            && r.failed.take_if(|at| at.elapsed() >= RECONNECT_EVERY).is_some()
+        {
+            let request = r.request.clone();
+            self.request(ctx, request);
         }
         if self.adding.poll() {
             self.subtitles_arrived(ctx);
@@ -883,6 +911,19 @@ impl Player {
             }
         }
 
+        // mpv takes a moment to switch, and at the end it has no tracks any more.
+        let switched = self.chose_tracks.is_some_and(|at| at.elapsed() > Duration::from_millis(700));
+        if switched
+            && s.started
+            && s.ended.is_none()
+            && !s.tracks.is_empty()
+            && let Some(cur) = &self.current
+        {
+            self.choice = chosen_tracks(cur, &s.tracks);
+            self.chose_tracks = None;
+        }
+
+        let cut_off = self.cut_off(&s);
         // A server that never sends a playable stream produces no error by itself.
         let stalled = !s.started && self.current.as_ref().is_some_and(|c| c.opened.elapsed() > START_LIMIT);
         let ended = match s.ended {
@@ -890,6 +931,12 @@ impl Player {
             ended => ended,
         };
         match ended {
+            Some(Ended::Finished) if cut_off.is_some() => {
+                // Not over, so it must neither count as watched nor be followed by the next one.
+                let transcoding = self.current.as_ref().is_some_and(|c| c.transcoding);
+                self.restart(ctx, transcoding, None, None);
+                self.cut_at = cut_off;
+            }
             Some(Ended::Finished) if self.current.is_some() && self.group.is_some() => {
                 self.finish_current();
                 self.wishes.push(Wish::Ended);
@@ -913,6 +960,14 @@ impl Player {
         Outcome::Continue
     }
 
+    /// Where a video would have stopped long before its end, which means that the connection to
+    /// the server broke. Twice at the same place, it is the file that ends there.
+    fn cut_off(&self, s: &State) -> Option<f64> {
+        let cur = self.current.as_ref().filter(|c| !c.local)?;
+        let at = if s.started { s.time } else { cur.start };
+        ends_too_soon(at, s.duration, self.cut_at).then_some(at)
+    }
+
     /// Ends the session and returns the final progress report, which is still being sent.
     pub fn close(mut self, ctx: &egui::Context) -> Reported {
         self.finish_current();
@@ -924,7 +979,14 @@ impl Player {
     }
 }
 
+fn ends_too_soon(time: f64, duration: f64, before: Option<f64>) -> bool {
+    let left = duration - time;
+    left > 60.0 && left > duration * 0.05 && before.is_none_or(|at| (time - at).abs() > 10.0)
+}
+
 fn report_body(cur: &Current, position: f64, s: &State, volume: f64, muted: bool) -> Value {
+    // The server remembers them for the next time.
+    let (audio, subtitle) = selected_streams(&cur.source, cur.transcoding, &s.tracks);
     json!({
         "ItemId": cur.item.id,
         "MediaSourceId": cur.source.id,
@@ -935,6 +997,8 @@ fn report_body(cur: &Current, position: f64, s: &State, volume: f64, muted: bool
         "IsMuted": muted,
         "VolumeLevel": volume.round() as i64,
         "CanSeek": true,
+        "AudioStreamIndex": audio,
+        "SubtitleStreamIndex": subtitle,
         "PlayMethod": if cur.transcoding { "Transcode" } else { "DirectPlay" },
     })
 }
@@ -979,6 +1043,19 @@ fn selected_streams(source: &MediaSource, transcoding: bool, tracks: &[Track]) -
         None => Some(-1),
     };
     (audio, subtitle)
+}
+
+/// The tracks that are on now, to find the same in another file.
+fn chosen_tracks(cur: &Current, tracks: &[Track]) -> TrackChoice {
+    let (audio, subtitle) = selected_streams(&cur.source, cur.transcoding, tracks);
+    let stream = |index: Option<i64>| cur.source.media_streams.iter().find(|m| Some(m.index) == index).cloned();
+    TrackChoice {
+        audio: stream(audio),
+        subtitle: match subtitle {
+            Some(-1) => Some(SubtitleChoice::Off),
+            _ => stream(subtitle).map(|m| SubtitleChoice::Track(Box::new(m))),
+        },
+    }
 }
 
 /// The number in `now` of an audio track of the file that had number `index` in `old`.
@@ -1080,6 +1157,12 @@ pub fn format_time(secs: f64) -> String {
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
+/// Whether holding a key does it again and again. What switches something would only flicker.
+fn repeats(key: Key) -> bool {
+    use Key::*;
+    matches!(key, ArrowUp | ArrowDown | ArrowLeft | ArrowRight | J | L | Z | X)
+}
+
 fn delay_text(delay: f64) -> String {
     match delay {
         d if d > 0.0 => format!("{d:.1} s later"),
@@ -1103,15 +1186,22 @@ impl Player {
     }
 
     pub fn jump(&mut self, t: f64) {
-        let duration = self.mpv.state().duration;
-        let t = t.clamp(0.0, (duration - 0.5).max(0.0));
+        let known = self.mpv.state().duration;
+        // Without a length from the file, the server knows it. A few videos have none at all.
+        let duration = if known > 0.0 { known } else { self.current.as_ref().map_or(0.0, |c| c.item.runtime_secs()) };
+        let t = if duration > 0.0 { t.clamp(0.0, (duration - 0.5).max(0.0)) } else { t.max(0.0) };
         self.pending_seek = Some((t, Instant::now()));
         self.mpv.command(&["seek", &format!("{t:.3}"), "absolute"]);
     }
 
     fn skip(&mut self, delta: f64) {
+        let s = self.mpv.state().clone();
+        if !s.started {
+            // It isn't where it starts yet, and would go to the beginning.
+            return;
+        }
         // Repeated presses add up even before mpv has caught up.
-        let from = self.position(self.mpv.state().time);
+        let from = self.position(s.time);
         self.seek_to(from + delta);
     }
 
@@ -1232,8 +1322,8 @@ impl Player {
             i.events
                 .iter()
                 .filter_map(|e| match e {
-                    egui::Event::Key { key, pressed: true, modifiers, .. }
-                        if !modifiers.ctrl && !modifiers.alt =>
+                    egui::Event::Key { key, pressed: true, repeat, modifiers, .. }
+                        if !modifiers.ctrl && !modifiers.alt && (!repeat || repeats(*key)) =>
                     {
                         Some(*key)
                     }
@@ -1391,7 +1481,7 @@ impl Player {
 
         self.enhance(&s);
 
-        let loading = !s.started || self.preparing.is_loading();
+        let loading = !s.started || self.preparing.is_loading() || self.reconnect.is_some();
         let held = s.paused || loading || self.menu.is_some() || self.dragging_seek.is_some() || self.dragging_volume;
         let visible = held || now - self.last_activity < HIDE_AFTER;
         let opacity = ctx.animate_bool_with_time(ui.scope_id().with("controls"), visible, 0.16);
@@ -1853,34 +1943,13 @@ impl Player {
             }
         };
         self.thumb = Some((index, out_w, pixels.clone()));
-        self.mpv.command(&[
-            "overlay-add",
-            "2",
-            &left.to_string(),
-            &top.to_string(),
-            &format!("&{}", pixels.as_ptr() as usize),
-            "0",
-            "bgra",
-            &out_w.to_string(),
-            &out_h.to_string(),
-            &(out_w * 4).to_string(),
-        ]);
+        self.mpv.show_pixels(pixels, [left, top], [out_w, out_h]);
         self.shown_thumb = Some((index, left, top));
-        self.thumbs.push_back(pixels);
-        self.trim_thumbs();
-    }
-
-    fn trim_thumbs(&mut self) {
-        // mpv copies the pixels when it runs the command, a moment after it was
-        // queued, so recent buffers have to stay alive.
-        while self.thumbs.len() > 32 {
-            self.thumbs.pop_front();
-        }
     }
 
     fn hide_thumb(&mut self) {
         if self.shown_thumb.take().is_some() {
-            self.mpv.command(&["overlay-remove", "2"]);
+            self.mpv.hide_pixels();
         }
     }
 
@@ -2184,6 +2253,9 @@ impl Player {
             if !matches!(action, MenuAction::Rtx(_)) {
                 self.close_menu();
             }
+            if matches!(action, MenuAction::Set("aid" | "sid", _) | MenuAction::ServerAudio(_) | MenuAction::ServerSubtitle(_)) {
+                self.chose_tracks = Some(Instant::now());
+            }
             match action {
                 MenuAction::Set(name, value) => self.mpv.set(name, &value),
                 MenuAction::ServerAudio(i) => self.restart(ctx, true, Some(i), None),
@@ -2218,7 +2290,7 @@ impl Player {
     // ------------------------------------------------------- skip and stats
 
     fn skip_button(&self, s: &State, size: Vec2, k: f32) -> Option<(Rect, &'static str, Option<f64>)> {
-        if !s.started || self.menu.is_some() || self.dragging_seek.is_some() || self.preparing.is_loading() {
+        if !s.started || self.menu.is_some() || self.dragging_seek.is_some() || self.preparing.is_loading() || self.reconnect.is_some() {
             return None;
         }
         let r = rect(size.x - 28.0 * k - 168.0 * k, size.y - 176.0 * k, 168.0 * k, 44.0 * k);
@@ -2345,6 +2417,26 @@ mod tests {
 
     fn stream(kind: &str, index: i64, is_external: bool) -> MediaStream {
         MediaStream { kind: kind.into(), index, is_external, ..Default::default() }
+    }
+
+    #[test]
+    fn a_broken_connection_is_not_the_end_of_a_film() {
+        let film = 7200.0;
+        assert!(ends_too_soon(1800.0, film, None));
+        assert!(!ends_too_soon(7199.0, film, None));
+        // Credits that the file is a little short of, and a file that really ends there.
+        assert!(!ends_too_soon(6900.0, film, None));
+        assert!(!ends_too_soon(1800.0, film, Some(1801.0)));
+        assert!(ends_too_soon(4000.0, film, Some(1800.0)));
+        // A short clip, and a stream without a length.
+        assert!(!ends_too_soon(20.0, 70.0, None));
+        assert!(!ends_too_soon(500.0, 0.0, None));
+    }
+
+    #[test]
+    fn holding_a_key_only_repeats_steps() {
+        assert!([Key::ArrowLeft, Key::L, Key::Z].into_iter().all(repeats));
+        assert!(![Key::Space, Key::F, Key::M, Key::N, Key::Enter, Key::Escape].into_iter().any(repeats));
     }
 
     #[test]
