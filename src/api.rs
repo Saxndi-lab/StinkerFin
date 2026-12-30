@@ -3,9 +3,10 @@
 //! Every call blocks, so it must run on a worker thread (see `tasks`), never on
 //! the UI thread.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::net::{IpAddr, UdpSocket};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
@@ -47,6 +48,17 @@ pub struct ServerInfo {
     pub server_name: String,
     pub version: String,
     pub id: String,
+    pub operating_system: String,
+}
+
+impl ServerInfo {
+    /// Whether this is Jellyswarrm, which makes several servers look like one. It calls
+    /// itself Jellyfin, but names the system in small letters. Jellyfin does it in large
+    /// ones, or not at all.
+    fn is_jellyswarrm(&self) -> bool {
+        self.server_name.to_lowercase().contains("jellyswarrm")
+            || ["linux", "windows", "macos", "freebsd"].contains(&self.operating_system.as_str())
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -559,7 +571,15 @@ pub struct Client {
     pub user_id: String,
     pub token: String,
     device_id: String,
+    /// Whether the server ignores how many titles are wanted, once that is known. Clones
+    /// share it.
+    reads_all: Arc<Mutex<Option<bool>>>,
 }
+
+/// How long a server gets to say what was started, before it is asked in another way.
+const RESUME_WAIT: Duration = Duration::from_secs(6);
+/// For lists of a whole library, which may come from several servers, one of them slow.
+const LIST_WAIT: Duration = Duration::from_secs(120);
 
 pub fn make_agent(timeout: Duration) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig};
@@ -599,6 +619,45 @@ fn describe(err: ureq::Error) -> String {
     }
 }
 
+/// Whether the server is there, but can't cope with this request.
+fn is_overwhelmed(err: &ureq::Error) -> bool {
+    match err {
+        ureq::Error::StatusCode(code) => *code >= 500,
+        ureq::Error::Timeout(at) => !matches!(at, ureq::Timeout::Resolve | ureq::Timeout::Connect),
+        _ => false,
+    }
+}
+
+/// Leaves out titles that came before, by their numbers at The Movie Database and the like.
+fn without_copies(mut items: Vec<Item>) -> Vec<Item> {
+    let mut seen: HashSet<(String, String, String)> = HashSet::new();
+    items.retain(|item| {
+        let ids: Vec<_> = item
+            .provider_ids
+            .iter()
+            .filter(|(site, _)| ["tmdb", "imdb", "tvdb"].iter().any(|s| site.eq_ignore_ascii_case(s)))
+            .filter_map(|(site, id)| Some((item.kind.clone(), site.to_lowercase(), id.clone().filter(|id| !id.is_empty())?)))
+            .collect();
+        let new = !ids.iter().any(|id| seen.contains(id));
+        seen.extend(ids);
+        new
+    });
+    items
+}
+
+/// One of each in turn, until both are used up.
+fn alternate(a: Vec<Item>, b: Vec<Item>) -> Vec<Item> {
+    let (mut a, mut b) = (a.into_iter(), b.into_iter());
+    let mut out = vec![];
+    loop {
+        let two = [a.next(), b.next()];
+        if two.iter().all(Option::is_none) {
+            return out;
+        }
+        out.extend(two.into_iter().flatten());
+    }
+}
+
 /// Whether an error means that there is no connection to the server, or that the server
 /// behind it is down.
 pub fn unreachable(error: &str) -> bool {
@@ -630,6 +689,7 @@ impl Client {
             user_id: String::new(),
             token: String::new(),
             device_id: device_id.to_owned(),
+            reads_all: Default::default(),
         }
     }
 
@@ -669,14 +729,25 @@ impl Client {
     }
 
     pub fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T> {
-        let mut resp = self
-            .agent
-            .get(self.url(path, query))
-            .header("Authorization", self.auth_header())
-            .call()
-            .map_err(describe)?;
+        Self::parse(self.fetch(path, query, None).map_err(describe)?)
+    }
+
+    /// The same for lists that may take the server a while.
+    fn get_list(&self, query: &[(&str, &str)]) -> Result<ItemList> {
+        Self::parse(self.fetch("/Items", query, Some(LIST_WAIT)).map_err(describe)?)
+    }
+
+    /// The bytes of an answer. `limit` replaces the usual time that a request may take.
+    fn fetch(&self, path: &str, query: &[(&str, &str)], limit: Option<Duration>) -> std::result::Result<Vec<u8>, ureq::Error> {
+        let mut request = self.agent.get(self.url(path, query)).header("Authorization", self.auth_header());
+        if limit.is_some() {
+            request = request.config().timeout_global(limit).build();
+        }
         // Large libraries exceed ureq's default 10 MB body limit.
-        let json = resp.body_mut().with_config().limit(256 * 1024 * 1024).read_to_vec().map_err(describe)?;
+        request.call()?.body_mut().with_config().limit(256 * 1024 * 1024).read_to_vec()
+    }
+
+    fn parse<T: DeserializeOwned>(json: Vec<u8>) -> Result<T> {
         // A lot faster than parsing while it arrives.
         serde_json::from_slice(&json).map_err(|e| format!("Unexpected answer from the server: {e}"))
     }
@@ -768,22 +839,80 @@ impl Client {
             .collect())
     }
 
+    /// Whether the server ignores the limit of a list. Jellyswarrm 1.0 reads every title that
+    /// fits a request from each of its servers, a hundred at a time, to answer with twenty.
+    /// Only `/Items/Suggestions` and `/Items/Latest` are exempt.
+    fn reads_all(&self) -> bool {
+        if let Some(known) = *self.reads_all.lock().unwrap() {
+            return known;
+        }
+        let Ok(info) = self.get::<ServerInfo>("/System/Info/Public", &[]) else { return false };
+        *self.reads_all.lock().unwrap().get_or_insert(info.is_jellyswarrm())
+    }
+
+    /// What was started and not finished, the last one first.
     pub fn resume(&self) -> Result<Vec<Item>> {
-        let list: ItemList = self.get(
-            "/UserItems/Resume",
-            &[("userId", &self.user_id), ("limit", "20"), ("mediaTypes", "Video"), ("fields", ITEM_FIELDS)],
-        )?;
-        Ok(list.items)
+        // Jellyswarrm looks for these among all titles of all its servers, for minutes.
+        if self.reads_all() {
+            return self.resume_by_filter();
+        }
+        let query = [("userId", self.user_id.as_str()), ("limit", "20"), ("mediaTypes", "Video"), ("fields", ITEM_FIELDS)];
+        match self.fetch("/UserItems/Resume", &query, Some(RESUME_WAIT)) {
+            Ok(json) => Ok(Self::parse::<ItemList>(json)?.items),
+            Err(e) if is_overwhelmed(&e) => self.resume_by_filter(),
+            Err(e) => Err(describe(e)),
+        }
+    }
+
+    /// The same as a search, which servers answer from what they know about the user.
+    fn resume_by_filter(&self) -> Result<Vec<Item>> {
+        let fields = format!("{ITEM_FIELDS},ProviderIds");
+        let query = [
+            ("userId", self.user_id.as_str()),
+            ("recursive", "true"),
+            ("filters", "IsResumable"),
+            ("mediaTypes", "Video"),
+            ("sortBy", "DatePlayed"),
+            ("sortOrder", "Descending"),
+            // More than needed, because the same title may be there from several servers.
+            ("limit", "40"),
+            ("fields", &fields),
+            NO_COUNT,
+        ];
+        let mut items = without_copies(self.get::<ItemList>("/Items", &query)?.items);
+        items.truncate(20);
+        Ok(items)
+    }
+
+    /// Unwatched movies and shows by chance, from a list that every server keeps short.
+    fn some_unwatched(&self) -> Result<Vec<Item>> {
+        let fields = format!("{ITEM_FIELDS},ProviderIds");
+        let query = [("userId", self.user_id.as_str()), ("type", "Movie,Series"), ("limit", "300"), ("fields", &fields)];
+        let mut items = without_copies(self.get::<ItemList>("/Items/Suggestions", &query)?.items);
+        items.retain(|i| !i.user_data.played && i.progress().is_none());
+        Ok(items)
     }
 
     /// What the user finished last, the newest first.
     fn watched(&self) -> Result<Vec<Item>> {
+        if self.reads_all() {
+            // All episodes ever watched would be too many. What is next up says it as well.
+            let (movies, shows) = std::thread::scope(|s| {
+                let shows = s.spawn(|| self.next_up(None).unwrap_or_default());
+                (self.played("Movie"), shows.join().unwrap_or_default())
+            });
+            return Ok(alternate(shows, movies?));
+        }
+        self.played("Movie,Episode")
+    }
+
+    fn played(&self, kinds: &str) -> Result<Vec<Item>> {
         let query = [
             ("userId", self.user_id.as_str()),
             ("recursive", "true"),
             ("sortOrder", "Descending"),
             ("isPlayed", "true"),
-            ("includeItemTypes", "Movie,Episode"),
+            ("includeItemTypes", kinds),
             ("sortBy", "DatePlayed"),
             ("limit", "40"),
             ("fields", "Genres"),
@@ -815,6 +944,11 @@ impl Client {
     /// Unwatched movies and shows, the best fit for this user first.
     pub fn suggestions(&self) -> Result<Vec<Item>> {
         let watched = self.watched()?;
+        if self.reads_all() {
+            let mut items = self.some_unwatched()?;
+            items.retain(|i| i.backdrop().is_some());
+            return Ok(rank_suggestions(items, &watched));
+        }
         Ok(rank_suggestions(self.unwatched("Random", "60", &[("imageTypes", "Backdrop")])?, &watched))
     }
 
@@ -841,13 +975,22 @@ impl Client {
             items
         };
         let liked = favorite_genres(&watched);
+        // Instead of a list per genre and one of the best.
+        let pool = if self.reads_all() { Some(self.some_unwatched()?) } else { None };
+        let of_genre = |genre: &String| match &pool {
+            Some(pool) => Ok(pool.iter().filter(|i| i.genres.contains(genre)).take(20).cloned().collect()),
+            None => self.of_genre(genre),
+        };
         // Side by side, because each waits for the server. The first few are usually enough.
         let (mut similar, by_genre, best) = std::thread::scope(|s| {
             // One title that has gone missing shouldn't cost the whole page.
             let similar: Vec<_> =
                 seeds.iter().take(3).map(|(id, _)| s.spawn(|| self.similar(id).unwrap_or_default())).collect();
-            let by_genre = s.spawn(|| liked.iter().take(2).map(|g| self.of_genre(g)).collect::<Result<Vec<_>>>());
-            let best = self.unwatched("CommunityRating", "20", &[("minCommunityRating", "6")]);
+            let by_genre = s.spawn(|| liked.iter().take(2).map(of_genre).collect::<Result<Vec<_>>>());
+            let best = match &pool {
+                Some(pool) => Ok(best_of(pool)),
+                None => self.unwatched("CommunityRating", "20", &[("minCommunityRating", "6")]),
+            };
             let similar: Vec<_> = similar.into_iter().map(|t| t.join().unwrap_or_default()).collect();
             (similar.into_iter(), by_genre.join().unwrap_or(Ok(vec![])), best)
         });
@@ -865,7 +1008,7 @@ impl Client {
         let (rows, mut genres) = (because.len(), because);
         let mut by_genre = by_genre?.into_iter();
         for genre in liked {
-            let found = by_genre.next().map_or_else(|| self.of_genre(&genre), Ok)?;
+            let found = by_genre.next().map_or_else(|| of_genre(&genre), Ok)?;
             let items = fresh(found, &genres);
             if items.len() >= 3 {
                 genres.push((genre, items));
@@ -959,10 +1102,10 @@ impl Client {
             query.push(("minCommunityRating", &rating));
         }
         if !q.is_whole() {
-            return self.get("/Items", &query);
+            return self.get_list(&query);
         }
         query.retain(|(name, _)| !["startIndex", "limit"].contains(name));
-        let mut list: ItemList = self.get("/Items", &query)?;
+        let mut list = self.get_list(&query)?;
         // Jellyfin can't filter by length, but says how long each title is.
         list.items.retain(|i| q.filter.length.has(i.runtime_secs() / 60.0));
         list.total_record_count = list.items.len();
@@ -976,8 +1119,7 @@ impl Client {
     }
 
     fn search(&self, term: &str) -> Result<Vec<Item>> {
-        let list: ItemList = self.get(
-            "/Items",
+        let list = self.get_list(
             &[
                 ("userId", &self.user_id),
                 ("searchTerm", term),
@@ -1466,6 +1608,15 @@ fn favorite_genres(watched: &[Item]) -> Vec<String> {
     counts.into_iter().take(4).map(|c| c.1.clone()).collect()
 }
 
+/// The best rated, as long as they are good.
+fn best_of(items: &[Item]) -> Vec<Item> {
+    let rating = |i: &Item| i.community_rating.unwrap_or(0.0);
+    let mut best: Vec<Item> = items.iter().filter(|i| rating(i) >= 6.0).cloned().collect();
+    best.sort_by(|a, b| rating(b).total_cmp(&rating(a)));
+    best.truncate(20);
+    best
+}
+
 /// Orders by rating plus how often the genres were watched lately, and keeps the top.
 fn rank_suggestions(mut items: Vec<Item>, watched: &[Item]) -> Vec<Item> {
     let liked = |genre: &String| watched.iter().filter(|w| w.genres.contains(genre)).count() as f64;
@@ -1592,6 +1743,93 @@ mod tests {
         let ranked = rank_suggestions(vec![item("A", 7.5, "Horror"), seen, item("B", 6.5, "Drama")], &watched);
         let names: Vec<_> = ranked.iter().map(|i| i.name.as_str()).collect();
         assert_eq!(names, ["B", "A"]);
+    }
+
+    #[test]
+    fn copies_on_other_servers_are_left_out() {
+        let item = |name: &str, kind: &str, ids: &[(&str, &str)]| Item {
+            name: name.into(),
+            kind: kind.into(),
+            provider_ids: ids.iter().map(|(k, v)| (k.to_string(), Some(v.to_string()))).collect(),
+            ..Default::default()
+        };
+        let items = vec![
+            item("A [one]", "Movie", &[("Tmdb", "1"), ("Imdb", "tt1")]),
+            item("A [two]", "Movie", &[("Imdb", "tt1")]),
+            item("B", "Episode", &[("Tmdb", "1")]),
+            item("C", "Movie", &[("Tmdb", "")]),
+            item("D", "Movie", &[("Tmdb", ""), ("TmdbCollection", "1")]),
+        ];
+        let names = |items: Vec<Item>| items.into_iter().map(|i| i.name).collect::<Vec<_>>();
+        assert_eq!(names(without_copies(items.clone())), ["A [one]", "B", "C", "D"]);
+        assert_eq!(names(alternate(items[..1].to_vec(), items[2..].to_vec())), ["A [one]", "B", "C", "D"]);
+    }
+
+    /// Answers requests as `answer` says for their first line, and `None` never.
+    fn stand_in(answer: fn(&str) -> Option<&'static str>) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut open = vec![];
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let lines: Vec<_> =
+                    BufReader::new(&stream).lines().map_while(|l| l.ok()).take_while(|l| !l.is_empty()).collect();
+                let _ = tx.send(lines[0].clone());
+                match answer(&lines[0]) {
+                    Some(text) => stream.write_all(text.as_bytes()).unwrap(),
+                    None => open.push(stream),
+                }
+            }
+        });
+        (base, rx)
+    }
+
+    const ONE_ITEM: &str = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"Items\":[{\"Id\":\"a\",\"Name\":\"\"}]}";
+
+    #[test]
+    fn jellyswarrm_is_not_asked_for_what_it_has_to_search() {
+        let (base, asked) = stand_in(|line| {
+            Some(if line.contains("/System/Info/Public") {
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"ServerName\":\"Home\",\"OperatingSystem\":\"linux\"}"
+            } else {
+                ONE_ITEM
+            })
+        });
+        let client = Client::new(&base, "d");
+        assert_eq!(client.resume().unwrap()[0].id, "a");
+        // A clone knows what the server is.
+        client.clone().ideas(None).unwrap();
+        client.suggestions().unwrap();
+        let asked: Vec<_> = asked.try_iter().collect();
+        assert_eq!(asked.iter().filter(|line| line.contains("/System/Info")).count(), 1);
+        assert!(!asked.iter().any(|line| line.contains("/UserItems/Resume") || line.contains("Random")), "{asked:?}");
+        assert!(!asked.iter().any(|line| line.contains("isPlayed=true") && line.contains("Episode")), "{asked:?}");
+    }
+
+    #[test]
+    fn a_server_that_fails_at_resume_is_asked_in_another_way() {
+        let (base, asked) = stand_in(|line| {
+            Some(if line.contains("/UserItems/Resume") {
+                "HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            } else {
+                ONE_ITEM
+            })
+        });
+        assert_eq!(Client::new(&base, "d").resume().unwrap()[0].id, "a");
+        assert_eq!(asked.try_iter().filter(|line| line.contains("IsResumable")).count(), 1);
+    }
+
+    #[test]
+    fn a_late_answer_is_not_a_missing_server() {
+        let (base, _asked) = stand_in(|_| None);
+        let late = Client::new(&base, "d").fetch("/", &[], Some(Duration::from_millis(200))).unwrap_err();
+        assert!(is_overwhelmed(&late), "{late:?}");
+        assert!(!is_overwhelmed(&ureq::Error::Timeout(ureq::Timeout::Connect)));
+        assert!(!is_overwhelmed(&ureq::Error::ConnectionFailed));
+        assert!(!is_overwhelmed(&ureq::Error::StatusCode(404)));
     }
 
     #[test]

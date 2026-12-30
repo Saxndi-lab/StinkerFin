@@ -9,6 +9,8 @@ Removed, and Known limits. The release pages of versions before 0.5.0 were added
 This version has no new features. The code of the whole app was gone over for faults.
 
 ### Fixed
+- Jellyswarrm: the home page failed with "The server took too long to answer". To list what you started, and for the suggestions, Jellyswarrm 1.0 reads every title of all your servers. The app recognizes Jellyswarrm now and asks for shorter lists, so the page is there within seconds. A title that several of your servers have shows once under "Continue watching".
+- Large libraries: the app waits up to two minutes for a library or a search instead of 30 seconds, because Jellyswarrm needs that long when many titles come from servers far away.
 - Playback: when the connection to your server broke in the middle of a film, the app could take it for the end, mark the film as watched and go on with the next episode. It now keeps your place, tries again for a minute and a half, for example while the server restarts, and goes on where you were.
 - Playback: the audio and subtitles you choose in the player also count for the next episodes, and your server remembers them for the title.
 - Playback: changing the quality or the audio right after a jump went back to where you were before the jump. A title started from the beginning could go on at the old position when the server had to convert it.
