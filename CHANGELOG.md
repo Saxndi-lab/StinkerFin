@@ -4,7 +4,7 @@ What changed for people who use the app, newest version first. The section of a 
 the text of its release page. Headings, where there is something to say: Added, Changed, Fixed,
 Removed, and Known limits. The release pages of versions before 0.5.0 were added afterwards.
 
-## 0.5.7 (2026-12-30)
+## 0.5.7 (2027-01-01)
 
 This version has no new features. The code of the whole app was gone over for faults.
 
